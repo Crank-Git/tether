@@ -717,6 +717,8 @@ function uploadImages(v, text) {
 	return { text: rest.replace(/^ +| +$/gm, '').trim(), imgs: files.map((f) => imageLink(`/api/upload?${new URLSearchParams({ name: v.name, file: f })}`)) };
 }
 const pendingMatch = (p, text) => p.text === text || p.text === unwrapPastes(text).trim() || (p.imgKey !== undefined && p.imgKey === imageTags(text));
+// A message sent with text left in Claude's box is joined to the end of it: the joined one is shown instead.
+const joinedMatch = (p, text) => unwrapPastes(text).trim().endsWith(p.text) || (!!p.imgKey && imageTags(text).endsWith(p.imgKey));
 
 // Claude Code wraps pasted text in <pasted_content id="…"> tags; a bubble shows it as a quote block.
 const PASTE_RE = /<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content(?: id="\1")?>/g;
@@ -812,6 +814,7 @@ function renderEvent(v, e) {
 			break;
 		}
 		if (!e.text) break; // typed elsewhere: it shows once Claude takes it in
+		unshowSent(v, c.pending.find((p) => p.sent && joinedMatch(p, e.text.trim())));
 		const wrap = el('div', 'msg-user-wrap queued');
 		const up = uploadImages(v, e.text);
 		const bubble = userBubble(up.text, true);
@@ -855,10 +858,11 @@ function renderEvent(v, e) {
 				p.wrap.querySelector('.msg-time').before(chatImage(v, e.img));
 			}
 			p.wrap.querySelector('.msg-time').replaceWith(stamp(e.ts || p.ts));
-			log.append(p.wrap, ...c.pending.map((q) => q.wrap)); // the ones still waiting stay under it
+			log.append(p.wrap, ...c.pending.slice(i).map((q) => q.wrap)); // the ones sent after it stay under it
 			markPrompt(v, p.wrap, e.id);
 			break;
 		}
+		if (e.text) unshowSent(v, c.pending.find((p) => p.sent && joinedMatch(p, e.text.trim())));
 		if (e.text) c.said.push(e.text.trim());
 		const wrap = el('div', 'msg-user-wrap');
 		const up = uploadImages(v, e.text && e.img ? dropImageTags(e.text) : e.text || '');

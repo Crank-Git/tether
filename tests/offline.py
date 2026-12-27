@@ -344,6 +344,55 @@ async def check_mode(bench: Bench):
 	assert 'manual mode on' in await bench.screen(), 'Claude Code is not back in manual mode'
 
 
+async def check_joined(bench: Bench):
+	'''Messages stay in order after Claude is stopped before it answers, which puts the message back in its box.'''
+
+	async def stop(text: str, terminal: bool):
+		'''
+		Send a message and stop Claude before it answers.
+
+		:param text: The message.
+		:param terminal: Press Esc in the terminal instead of the X.
+		'''
+
+		bench.api.set(delay=60)
+		await bench.send(text)
+		await bench.page.locator('.status-stop').wait_for(timeout=15_000)
+		await bench.until(bench.screen, lambda found: 'esc to interrupt' in found, 10, 'Claude to start')
+		bench.api.set()
+		if terminal:
+			await run('tmux', '-L', SOCKET, 'send-keys', '-t', f'={bench.name}:', 'Escape')
+			await bench.until(bench.screen, lambda found: text.split()[-1] in found.rpartition('❯')[2], 10, 'the message back in the box')
+		else:
+			await bench.page.locator('.status-stop').click()
+
+	async def order(*texts: str):
+		'''
+		Send the messages and check they are the last ones in the chat, in that order.
+
+		:param texts: The messages, the first as the chat should show it.
+		'''
+
+		script = "[...document.querySelectorAll('#chat-log > .msg-user-wrap')].map(w => w.querySelector('.msg-user').firstChild.textContent)"
+		await bench.until(lambda: bench.page.evaluate(script), lambda found: found[-len(texts):] == list(texts) and found.count(texts[0]) == 1, 10, f'the messages in order: {texts}')
+
+	await stop('drop one\nof two lines', False)
+	await bench.send('sent at once') # while the box is still being cleared
+	await bench.until(lambda: bench.page.evaluate("$('chat-log').innerText"), lambda found: 'Done.' in found.rpartition('sent at once')[2], 20, 'the answer')
+	for text in ('second', 'third'):
+		await bench.send(text)
+		await bench.last('Done.')
+		await bench.idle()
+	await order('sent at once', 'second', 'third')
+	assert 'drop one' not in bench.api.asked, 'Claude still has the stopped message'
+	await stop('left behind', True)
+	for text in ('+joined', 'fifth', 'sixth'):
+		await bench.send(text)
+		await bench.last('Done.')
+		await bench.idle()
+	await order('left behind+joined', 'fifth', 'sixth')
+
+
 async def check_login(bench: Bench):
 	'''The Sign in button opens Claude Code's sign-in menu as a card.'''
 
@@ -689,7 +738,7 @@ async def main(only: list) -> int:
 	:param only: Names of the checks to run; none runs them all.
 	'''
 
-	checks = {'trust': check_trust, 'permission': check_permission, 'question': check_question, 'activity': check_activity, 'mention': check_mention, 'side': check_side, 'todos': check_todos, 'agent': check_agent, 'rewind': check_rewind, 'connection': check_connection, 'ended': check_ended, 'retry': check_retry, 'errors': check_errors, 'stop': check_stop, 'fixes': check_fixes, 'shells': check_shells, 'pictures': check_pictures, 'plugin': check_plugin, 'login': check_login, 'alerts': check_alerts, 'background': check_background, 'running': check_running, 'queue': check_queue, 'mode': check_mode}
+	checks = {'trust': check_trust, 'permission': check_permission, 'question': check_question, 'activity': check_activity, 'mention': check_mention, 'side': check_side, 'todos': check_todos, 'agent': check_agent, 'rewind': check_rewind, 'connection': check_connection, 'ended': check_ended, 'retry': check_retry, 'errors': check_errors, 'stop': check_stop, 'joined': check_joined, 'fixes': check_fixes, 'shells': check_shells, 'pictures': check_pictures, 'plugin': check_plugin, 'login': check_login, 'alerts': check_alerts, 'background': check_background, 'running': check_running, 'queue': check_queue, 'mode': check_mode}
 	if unknown := set(only) - set(checks):
 		sys.exit(f'no such check: {", ".join(sorted(unknown))}. There is {", ".join(checks)}.')
 	api    = FakeAPI()

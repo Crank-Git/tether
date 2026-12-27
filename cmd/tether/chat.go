@@ -1057,19 +1057,36 @@ func leaveScroll(name string) error {
 
 // stopClaude presses Esc until Claude stops: something open in its terminal can take the first one. It
 // looks for the interrupt in the transcript too, since a queued message starts the next turn at once,
-// and another Esc would stop that one.
+// and another Esc would stop that one. Stopped before it answered, Claude Code writes no interrupt and
+// puts the message back in its box, where the next one would be joined to it, so that is cleared. The
+// lock is held throughout: a message sent meanwhile goes in after.
 func stopClaude(name, path string) error {
+	mu := sessionLock(name)
+	mu.Lock()
+	defer mu.Unlock()
 	since := time.Now().UnixMilli()
+	interrupted := func() bool { at, _ := lastInterrupt(path); return at >= since }
+	drafted := hasDraft(name) // typed in the terminal: not ours to clear
 	for range 3 {
-		if err := sendKeys(name, []string{"Escape"}); err != nil {
+		if err := pressKeys(name, []string{"Escape"}); err != nil {
 			return err
 		}
-		if waitCleared(1500*time.Millisecond, func() bool {
-			at, _ := lastInterrupt(path)
-			return at >= since || paneActivity(name) == ""
-		}) {
+		if !waitCleared(1500*time.Millisecond, func() bool { return interrupted() || paneActivity(name) == "" }) {
+			continue
+		}
+		if drafted || !waitCleared(500*time.Millisecond, func() bool { return interrupted() || hasDraft(name) }) || interrupted() {
 			return nil
 		}
+		for range 100 {
+			if !hasDraft(name) {
+				break
+			}
+			if err := pressKeys(name, []string{"C-u"}); err != nil { // a line at a time
+				return err
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return nil
 	}
 	return errors.New("Claude didn't stop: try Esc in the terminal")
 }
@@ -1079,6 +1096,11 @@ func sendKeys(name string, keys []string) error {
 	mu := sessionLock(name)
 	mu.Lock()
 	defer mu.Unlock()
+	return pressKeys(name, keys)
+}
+
+// pressKeys is sendKeys for a caller that holds the session's lock.
+func pressKeys(name string, keys []string) error {
 	if err := leaveScroll(name); err != nil {
 		return err
 	}
