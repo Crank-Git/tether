@@ -138,12 +138,12 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	mux.HandleFunc("GET /api/hotkeys", handleHotkeys)
 	mux.HandleFunc("GET /api/shells", s.handleShells)
 	mux.HandleFunc("GET /api/agent", s.handleAgent)
-	mux.HandleFunc("POST /api/rewind", once(s.handleRewind))
-	mux.HandleFunc("POST /api/side", once(s.handleSide))
-	mux.HandleFunc("POST /api/mode", once(s.handleMode))
+	mux.HandleFunc("POST /api/rewind", once(claudeOnly(s.handleRewind)))
+	mux.HandleFunc("POST /api/side", once(claudeOnly(s.handleSide)))
+	mux.HandleFunc("POST /api/mode", once(claudeOnly(s.handleMode)))
 	mux.HandleFunc("POST /api/shells/stop", s.handleShellStop)
-	mux.HandleFunc("GET /api/models", s.handleModels)
-	mux.HandleFunc("POST /api/model", s.handleModel)
+	mux.HandleFunc("GET /api/models", claudeOnly(s.handleModels))
+	mux.HandleFunc("POST /api/model", claudeOnly(s.handleModel))
 	mux.HandleFunc("POST /api/update", s.handleUpdate)
 	mux.HandleFunc("GET /api/releases", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, changelog()) })
 	mux.HandleFunc("GET /api/keys", s.handleKeys)
@@ -173,7 +173,7 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	mux.HandleFunc("GET /api/chat", s.handleChat)
 	mux.HandleFunc("GET /api/commands", s.handleCommands)
 	mux.HandleFunc("POST /api/send", once(s.handleSend))
-	mux.HandleFunc("POST /api/switch", s.handleSwitch)
+	mux.HandleFunc("POST /api/switch", claudeOnly(s.handleSwitch))
 	mux.HandleFunc("POST /api/switch/cancel", s.handleSwitchCancel)
 	mux.HandleFunc("POST /api/switch/now", s.handleSwitchNow)
 	mux.HandleFunc("POST /api/switch/dismiss", s.handleSwitchDismiss)
@@ -183,8 +183,8 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	mux.HandleFunc("POST /api/answer", once(s.handleAnswer))
 	mux.HandleFunc("POST /api/key", s.handleKey)
 	mux.HandleFunc("POST /api/prompt", once(s.handlePrompt))
-	mux.HandleFunc("POST /api/claude-login", s.handleClaudeLogin)
-	mux.HandleFunc("POST /api/claude-login-code", s.handleClaudeLoginCode)
+	mux.HandleFunc("POST /api/claude-login", claudeOnly(s.handleClaudeLogin))
+	mux.HandleFunc("POST /api/claude-login-code", claudeOnly(s.handleClaudeLoginCode))
 	mux.HandleFunc("POST /api/transcribe", s.handleTranscribe)
 	mux.HandleFunc("GET /api/push", s.handlePushState)
 	mux.HandleFunc("POST /api/push", s.handlePush)
@@ -194,8 +194,8 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	mux.HandleFunc("POST /api/settings/voices", s.handleVoices)
 	mux.HandleFunc("GET /api/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/setup/hooks", s.handleAddHooks)
-	mux.HandleFunc("POST /api/explain", s.handleExplain)
-	mux.HandleFunc("GET /api/speech", s.handleSpeech)
+	mux.HandleFunc("POST /api/explain", claudeOnly(s.handleExplain))
+	mux.HandleFunc("GET /api/speech", claudeOnly(s.handleSpeech))
 	mux.HandleFunc("GET /api/voice", s.handleVoice)
 	mux.HandleFunc("GET /api/voice/info", s.handleVoiceInfo)
 	mux.HandleFunc("GET /api/say", s.handleSay)
@@ -533,7 +533,8 @@ func (s *server) handleDirs(w http.ResponseWriter, r *http.Request) {
 			icons[rel] = v
 		}
 	}
-	writeJSON(w, map[string]any{"root": s.newRoot, "recent": recent, "repos": repos, "icons": icons})
+	_, err := qwenPath()
+	writeJSON(w, map[string]any{"root": s.newRoot, "recent": recent, "repos": repos, "icons": icons, "qwen": err == nil})
 }
 
 // handleIcon serves the icon of the git repo holding dir (see repoIcon). The file is checked again
@@ -637,7 +638,8 @@ func (s *server) handleLs(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleNew(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Dir string `json:"dir"`
+		Dir  string `json:"dir"`
+		Qwen bool   `json:"qwen"` // Qwen Code instead of Claude Code
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -647,7 +649,14 @@ func (s *server) handleNew(w http.ResponseWriter, r *http.Request) {
 		httpError(w, err, http.StatusBadRequest)
 		return
 	}
-	s.start(w, dir, slices.Clone(s.claude))
+	argv := slices.Clone(s.claude)
+	if req.Qwen {
+		if argv, err = s.qwenArgv(); err != nil {
+			httpError(w, err, http.StatusBadRequest)
+			return
+		}
+	}
+	s.start(w, dir, argv)
 }
 
 func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
@@ -681,7 +690,12 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	argv := append(slices.Clone(s.claude), "--resume", t.ID)
-	if c, ok := loadChoice(t.ID); ok {
+	if t.Qwen {
+		if argv, err = s.qwenArgv("--resume", t.ID); err != nil {
+			httpError(w, err, http.StatusBadRequest)
+			return
+		}
+	} else if c, ok := loadChoice(t.ID); ok {
 		argv = append(argv, choiceFlags(c)...)
 	}
 	s.start(w, dir, argv)
@@ -772,6 +786,9 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	path, ok := sessionTranscript(l.Name)
 	if !ok {
 		resp := map[string]any{"events": []ChatEvent{}, "offset": -1, "transcript": "", "state": l.State, "model": s.modelInfo(l.Name)}
+		if isQwen(l.Name) {
+			resp["model"] = nil
+		}
 		if !addLogin(resp, l.Name, "") { // a first run with no login shows Claude Code's sign-in
 			if p, ok := panePrompt(l.Name); ok { // before the first hook: Claude may be asking to trust the folder
 				resp["state"], resp["prompt"] = "waiting", p
@@ -815,6 +832,12 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		resp["context"] = c
 	}
 	resp["usage"], resp["cache"] = sessionUsage(path)
+	if isQwen(l.Name) { // its model can't be switched from here, and it has no prompt cache to lose
+		resp["model"], resp["cache"], resp["context"] = nil, nil, qwenContext(path)
+		if e := readStates()[l.Name].Error; e != "" {
+			resp["error"] = e
+		}
+	}
 	if g := gitStatus(l.Cwd); g != nil {
 		resp["git"] = g
 	}
@@ -933,6 +956,9 @@ func readyForText(name string) error {
 		if p, ok := panePrompt(name); ok && p.trust { // Enter would pick its "No, exit"
 			return errors.New("answer the folder trust prompt first")
 		}
+	}
+	if isQwen(name) && qwenMenu(name) {
+		return errQwenMenu
 	}
 	if p, ok := panePrompt(name); ok && p.Title == pluginPrompt { // it would swallow the message
 		sendKeys(name, []string{"Escape"})
@@ -1120,7 +1146,7 @@ func (s *server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errors.New("that question is no longer waiting"), http.StatusConflict)
 		return
 	}
-	keys, err := answerKeys(ask.Questions, req.Answers)
+	keys, err := sessionAnswerKeys(req.Name, ask.Questions, req.Answers)
 	if err != nil {
 		httpError(w, err, http.StatusBadRequest)
 		return
@@ -1152,7 +1178,7 @@ func (s *server) answerAsk(name, path, id string, keys []string) error {
 	if !waitCleared(6*time.Second, func() bool { p, ok := pendingAsk(path); return !ok || p.ID != id }) {
 		undo()
 		s.forgetLive()
-		return errors.New("claude did not take the answer: open the terminal and answer there")
+		return errors.New(agentName(name) + " did not take the answer: open the terminal and answer there")
 	}
 	return nil
 }
@@ -1182,7 +1208,7 @@ func (s *server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	// every command asks the same question, so it also has to be about the same one
 	if path, ok := sessionTranscript(req.Name); ok && req.Key != "" && req.Key != p.key() {
 		if p.Tool = promptTool(p, path, readStates()[req.Name].Tool); req.Key != p.key() {
-			httpError(w, errors.New("Claude is asking about something else now"), http.StatusConflict)
+			httpError(w, errors.New(agentName(req.Name)+" is asking about something else now"), http.StatusConflict)
 			return
 		}
 	}
@@ -1214,7 +1240,7 @@ func (s *server) pickOption(name string, p Prompt, n int) error {
 	if !waitCleared(4*time.Second, func() bool { q, ok := panePrompt(name); return !ok || q.Question != p.Question }) {
 		undo()
 		s.forgetLive()
-		return errors.New("claude did not take the choice: open the terminal and answer there")
+		return errors.New(agentName(name) + " did not take the choice: open the terminal and answer there")
 	}
 	return nil
 }

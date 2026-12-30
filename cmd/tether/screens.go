@@ -168,6 +168,10 @@ var hintRe = regexp.MustCompile(`\x1b\[(?:0;)?2m`)
 
 // hasDraft reports whether someone left text in Claude Code's message box.
 func hasDraft(name string) bool {
+	if isQwen(name) {
+		text, _ := qwenBox(paneLines(name))
+		return text != ""
+	}
 	out, _ := tmux("capture-pane", "-e", "-p", "-t", "="+name+":")
 	return boxDraft(out)
 }

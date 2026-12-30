@@ -334,7 +334,7 @@ func (s *server) answerReply(r reply) (string, error) {
 		if labelHash(label) != r.hash {
 			return "", errStale
 		}
-		keys, err := answerKeys(ask.Questions, []Answer{{Choices: []int{r.n}}})
+		keys, err := sessionAnswerKeys(r.name, ask.Questions, []Answer{{Choices: []int{r.n}}})
 		if err != nil {
 			return "", err
 		}
