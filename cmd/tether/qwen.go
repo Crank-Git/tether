@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -58,18 +59,32 @@ func argvAgent(argv []string) string {
 	return "claude"
 }
 
-// cmdQwen starts Qwen Code in a new session, or runs it as it is for its commands and one-off prompts
-// (both start with a word), in a pipe, inside a tether session, and with TETHER=0.
+// qwenSwitches are the options of Qwen Code that take no value, so a word after one is a prompt.
+var qwenSwitches = []string{"-y", "--yolo", "-c", "--continue", "-d", "--debug", "--bare", "--safe-mode", "--fork-session", "--insecure", "--screen-reader", "--experimental-lsp"}
+
+// qwenOneShot reports whether Qwen Code would run a command or a one-off prompt with args, and then exit.
+func qwenOneShot(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		option, _, value := strings.Cut(args[i], "=")
+		switch {
+		case !strings.HasPrefix(option, "-"), slices.Contains([]string{"-p", "--prompt", "-v", "--version", "-h", "--help", "-l", "--list-extensions", "--acp"}, option):
+			return true
+		case !value && !slices.Contains(qwenSwitches, option):
+			i++ // its value
+		}
+	}
+	return false
+}
+
+// cmdQwen starts Qwen Code in a new session, or runs it as it is for its commands and one-off prompts,
+// in a pipe, inside a tether session, and with TETHER=0.
 func cmdQwen(args []string) error {
 	qwen, err := qwenPath()
 	if err != nil {
 		return err
 	}
 	tty := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
-	oneShot := len(args) > 0 && !strings.HasPrefix(args[0], "-") || slices.ContainsFunc(args, func(a string) bool {
-		return slices.Contains([]string{"-p", "--prompt", "-v", "--version", "-h", "--help", "-l", "--list-extensions", "--acp"}, a)
-	})
-	if !tty || oneShot || os.Getenv("TETHER_SESSION") != "" || os.Getenv("TETHER") == "0" {
+	if !tty || qwenOneShot(args) || os.Getenv("TETHER_SESSION") != "" || os.Getenv("TETHER") == "0" {
 		return syscall.Exec(qwen, append([]string{"qwen"}, args...), os.Environ())
 	}
 	return runSession(append([]string{qwen}, args...), args)
@@ -373,8 +388,13 @@ func qwenContext(path string) *Context {
 // ---------- screens ----------
 
 var (
-	qwenBoxRe      = regexp.MustCompile(`^\s*[>*!]( .*)$`)
+	qwenBoxRe      = regexp.MustCompile(`^\s*([>*!])( .*)?$`)
+	qwenQueueRe    = regexp.MustCompile(`⏳ \d`)                   // under the box: how many messages wait for the running turn
+	qwenCallRe     = regexp.MustCompile(`^ {0,3}\? (\S.*?)\s*←$`) // what a command has in it is further in
+	qwenWaitsRe    = regexp.MustCompile(`^\s*[?⊷] \S`)
+	qwenHiddenRe   = regexp.MustCompile(`(?m)^\s*\.\.\. .*\d+.* \.\.\.\s*$`)
 	qwenActivityRe = regexp.MustCompile(`^\s*\S+\s+(.*?)\s*\((\d+[smh][^·)]*?)\s*·[^)]*\)\s*$`)
+	qwenSuggestRe  = regexp.MustCompile(`^\s*(?:\x1b\[[\d;]*m)*[>*!] (?:\x1b\[[\d;]*m)*\x1b\[4m`)
 	qwenCheckRe    = regexp.MustCompile(`\[[ ✓]\] (\d+\.)`)
 )
 
@@ -382,22 +402,37 @@ var (
 func qwenLine(line string) string { return strings.TrimRight(line, " │█") }
 
 // qwenBox returns what's in Qwen Code's message box, the line between the last two rules, and whether the
-// box is there: a menu takes its place. The hint in an empty one comes after the cursor, so a space.
-func qwenBox(lines []string) (text string, ok bool) {
+// box is there: a menu takes its place. The hint in an empty one comes after the cursor, so a space. The
+// mode is the sign in front of it: "!" when it runs what's typed as a shell command.
+func qwenBox(lines []string) (mode, text string, ok bool) {
 	for i := len(lines) - 1; i > 0 && i >= len(lines)-25; i-- {
 		if m := qwenBoxRe.FindStringSubmatch(lines[i]); m != nil && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "────") {
-			if strings.HasPrefix(m[1], "  ") {
-				return "", true
+			if strings.HasPrefix(m[2], "  ") {
+				return m[1], "", true
+			} else if m[2] == "" { // more lines than it shows
+				return m[1], "…", true
 			}
-			return strings.TrimRight(strings.TrimSpace(m[1]), " \u200b"), true
+			return m[1], strings.TrimRight(strings.TrimSpace(m[2]), " \u200b"), true
 		}
 	}
-	return "", false
+	return "", "", false
+}
+
+// qwenDraft reports whether someone left text in the message box, on a screen with its colors. In an empty
+// one Qwen Code can suggest what to say next: then the cursor, an underline, is on the first letter.
+func qwenDraft(screen string) bool {
+	lines := strings.Split(strings.TrimRight(screen, "\n"), "\n")
+	plain := make([]string, len(lines))
+	for i, l := range lines {
+		plain[i] = terminalRe.ReplaceAllString(l, "")
+	}
+	_, text, _ := qwenBox(plain)
+	return text != "" && !slices.ContainsFunc(lines[max(0, len(lines)-25):], qwenSuggestRe.MatchString)
 }
 
 // qwenPrompt reads the menu on Qwen Code's screen, which is numbered like Claude Code's.
 func qwenPrompt(lines []string) (Prompt, bool) {
-	if _, box := qwenBox(lines); box {
+	if _, _, box := qwenBox(lines); box {
 		return Prompt{}, false
 	}
 	const trust = "Do you trust this folder?"
@@ -412,11 +447,110 @@ func qwenPrompt(lines []string) (Prompt, bool) {
 	if !ok {
 		return Prompt{}, false
 	}
-	p.cancel, p.Title, p.Body = true, "", "" // the card shows the tool call, which is whole
+	p.cancel, p.Title, p.Body = true, "", ""
 	if folder {
 		p.trust, p.Title, p.Question = true, "Trust this folder", trust+" Qwen Code will be able to read, edit, and run files here."
+		return p, true
 	}
+	q := len(plain) - 1
+	for ; q > 0 && strings.TrimSpace(plain[q]) != p.Question; q-- {
+		if qwenWaitsRe.MatchString(plain[q]) {
+			p.after++
+		}
+	}
+	above := make([]string, q)
+	for i := range above {
+		above[i] = qwenLine(lines[i])
+	}
+	p.qwen, p.shown = true, promptBody(above)
+	for i := q - 1; i >= 0; i-- {
+		m := qwenCallRe.FindStringSubmatch(above[i])
+		if m == nil {
+			continue
+		}
+		end := i
+		for end < q && above[end] != "" { // a long one is wrapped
+			end++
+		}
+		p.call = strings.Join(strings.Fields(m[1]+" "+strings.Join(above[i+1:end], " ")), " ")
+		p.shown = promptBody(above[end:])
+		break
+	}
+	p.Body = strings.TrimSpace(p.call + "\n\n" + p.shown)
 	return p, true
+}
+
+func squash(s string) string { return strings.Join(strings.Fields(s), "") }
+
+// qwenPromptTool is the one of the calls without a result that a menu on Qwen Code's screen is about. A
+// turn can have several, and it asks about them one after the other, so the call has to be what the
+// screen shows. If none is, or more than one, the card shows the screen's text.
+func qwenPromptTool(p Prompt, calls []ChatEvent) *ChatEvent {
+	var found *ChatEvent
+	for i, c := range calls {
+		switch {
+		case c.Name == "Bash" && qwenShows(p, squash(c.Code)),
+			c.Name == "ExitPlanMode" && strings.HasPrefix(p.call, c.Name),
+			c.File != "" && strings.Contains(squash(p.call), squash(filepath.Base(c.File))) && qwenChanges(p.shown, c.Code):
+			if found != nil && (c.Code != found.Code || c.File != found.File) {
+				return nil
+			}
+			found = &calls[i]
+		}
+	}
+	return found
+}
+
+// qwenShows reports whether a menu shows this command, which Qwen Code cuts when the pane is too small
+// for it. The line of the call has the command as well, so that can be above the pane.
+func qwenShows(p Prompt, command string) bool {
+	shown, cut := p.shown, qwenHiddenRe.FindStringIndex(p.shown)
+	if cut != nil {
+		shown = shown[:cut[0]]
+	}
+	lines := strings.Split(shown, "\n")
+	switch shown = squash(shown); {
+	case command == "" || shown == "":
+		return false
+	case cut == nil && p.call != "":
+		return shown == command
+	case cut == nil:
+		return strings.HasSuffix(shown, command)
+	case p.call != "":
+		return strings.HasPrefix(command, shown)
+	}
+	for i := range lines {
+		if rest := squash(strings.Join(lines[i:], "")); rest != "" && strings.HasPrefix(command, rest) {
+			return true
+		}
+	}
+	return false
+}
+
+var qwenDiffRe = regexp.MustCompile(`^\s*\d+ (?:([-+ ]) )?(.*)$`)
+
+// qwenChanges reports whether every changed line of a file on the screen is in this edit or new file.
+func qwenChanges(shown, code string) bool {
+	var changed, all []string
+	for _, l := range strings.Split(shown, "\n") {
+		if m := qwenDiffRe.FindStringSubmatch(l); m != nil && squash(m[2]) != "" {
+			all = append(all, squash(m[2]))
+			if m[1] == "-" || m[1] == "+" {
+				changed = append(changed, squash(m[2]))
+			}
+		}
+	}
+	if changed == nil { // a new file
+		changed = all
+	}
+	lines := strings.Split(code, "\n")
+	return changed != nil && !slices.ContainsFunc(changed, func(on string) bool {
+		return !slices.ContainsFunc(lines, func(l string) bool {
+			l = squash(l)
+			part := strings.TrimLeft(l, "-+") // of the line: an edit can be a word of it
+			return strings.Contains(l, on) || part != "" && strings.Contains(on, part)
+		})
+	})
 }
 
 // qwenActivity is the status line while Qwen Code works, like "⠋ Reading files (12s · esc to cancel)".
@@ -441,10 +575,63 @@ func qwenMenu(name string) bool {
 	return ok
 }
 
+// qwenReady gets the message box ready for a message, for a caller that holds the session's lock.
+func qwenReady(name string) error {
+	lines := paneLines(name)
+	if _, ok := qwenPrompt(lines); ok {
+		return errQwenMenu
+	}
+	shell := func(lines []string) bool { mode, _, _ := qwenBox(lines); return mode == "!" }
+	if !shell(lines) {
+		return nil
+	}
+	if err := pressKeys(name, []string{"Escape"}); err != nil {
+		return err
+	}
+	if !waitCleared(2*time.Second, func() bool { return !shell(paneLines(name)) }) {
+		return errors.New("Qwen would run this as a shell command: press Esc in its terminal first")
+	}
+	return nil
+}
+
+// sessionAsk is pendingAsk for what a session runs. Qwen Code can ask to run a command before it asks the
+// question of the same turn, and a key that answers the question would allow the command.
+func sessionAsk(name, path string) (ChatEvent, bool) {
+	ask, ok := pendingAsk(path)
+	if ok && isQwen(name) {
+		if p, menu := panePrompt(name); menu && !strings.HasPrefix(p.call, "AskUserQuestion") && !(p.call == "" && slices.ContainsFunc(ask.Questions, func(q Question) bool {
+			return strings.Contains(squash(q.Question), squash(p.Question))
+		})) {
+			return ChatEvent{}, false
+		}
+	}
+	return ask, ok
+}
+
+// qwenNext is for after an answer: when Qwen Code goes on to ask about the next call of the turn, the
+// session is still waiting, and gets an alert for that one too, as the hooks told of all of them at once.
+func (s *server) qwenNext(name string, undo func()) {
+	if !isQwen(name) || !qwenMenu(name) {
+		return
+	}
+	undo()
+	s.forgetLive()
+	if usedFromWeb(name) && onMobile() && !watched(name) {
+		startPush(pushNeeds, name, name+" needs you", "Qwen Code is asking about the next one.", true)
+	}
+}
+
+var qwenMentionRe = regexp.MustCompile(`(?:^|\s)@(?:\\.|[^\s\\])+$`) // spaces in it have a backslash
+
 // qwenMessage is a message as Qwen Code takes it: an uploaded file with an @, which gives it to the model.
 // Without that a lone picture becomes an attachment, and Enter does nothing until there's text as well.
+// After an @file at the end, Enter would pick from the list of files, which a space closes.
 func qwenMessage(text string) string {
-	return strings.ReplaceAll(text, uploadsDir()+"/", "@"+uploadsDir()+"/")
+	text = strings.ReplaceAll(text, uploadsDir()+"/", "@"+uploadsDir()+"/")
+	if qwenMentionRe.MatchString(text) {
+		text += " "
+	}
+	return text
 }
 
 // sessionAnswerKeys is answerKeys for what a session runs.

@@ -235,6 +235,9 @@ func cmdHook() {
 	}
 	if isQwen(name) {
 		in.Tool, in.ToolUseID = claudeTool(in.Tool), in.ToolCallID
+		if in.NotificationType == "auth_success" { // it signed in to the provider, and asks for nothing
+			return
+		}
 	}
 	last := readStates()[name]
 	prev := last.State

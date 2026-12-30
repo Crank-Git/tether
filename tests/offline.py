@@ -462,12 +462,17 @@ async def check_qwen(bench: Bench):
 	claude = bench.name
 	card   = bench.page.locator('#chat-log .ask:not(.done)')
 	answer = lambda: bench.page.evaluate("[...document.querySelectorAll('#chat-log .ask.done')].pop()?.innerText || ''")
+
+	async def request() -> str:
+		return bench.api.asked
+
 	os.makedirs(work)
 	bench.name = (await bench.page.evaluate('dir => api("/api/new", { dir, qwen: true })', work))['name']
 	try:
 		assert bench.name.startswith('qwen-'), f'named {bench.name}'
 		await bench.open()
-		await bench.card('Do you trust this folder?', 40)
+		await bench.until(bench.screen, lambda screen: 'trust this folder' in screen, 40, 'the trust screen')
+		await bench.card('Do you trust this folder?', 4) # the page is told, and doesn't wait for its next look 15s later
 		await bench.pick('Trust folder')
 		await bench.until(bench.screen, lambda screen: 'Type your message' in screen, 30, "Qwen Code's message box")
 		await asyncio.sleep(1)
@@ -512,9 +517,53 @@ async def check_qwen(bench: Bench):
 			await bench.idle()
 			assert all(f'**{asked["header"]}**: {pick}' in bench.api.asked for asked, pick in zip(questions, picks)), f"Qwen didn't get the answer {picks}"
 
-		bench.api.set(tool=('run_shell_command', {'command': 'tail -f /dev/null', 'description': 'Wait', 'is_background': False}))
-		await bench.send('wait for me')
+		shell = lambda command: ('run_shell_command', {'command': command, 'description': 'Make a file', 'is_background': False})
+		bench.api.set(tool=[shell('touch one'), shell('touch two'), ('ask_user_question', {'questions': [question]})]) # it asks about them one by one
+		await bench.send('do all of it')
+		for command in ('touch one', 'touch two'):
+			await bench.until(lambda: bench.page.locator('.chat-status .ask-body').all_inner_texts(), lambda found: found == [command], 10, f'the card for {command}')
+			ask    = await bench.page.evaluate("name => api(`/api/chat?name=${name}&offset=-1`).then((d) => d.events.findLast((e) => e.k === 'ask').id)", bench.name)
+			status = await bench.page.evaluate('([name, id]) => ask("/api/answer", { body: { name, id, answers: [{ choices: [1], text: "" }] } }).then((r) => r.status)', [bench.name, ask])
+			assert status != 200 and not os.path.exists(os.path.join(work, command[6:])), f'answering the question allowed {command}'
+			await bench.pick('Yes, allow once')
+		await card.locator('.ask-opt', has_text='Blue').click(timeout=15_000)
+		await card.locator('button', has_text='Submit').click()
+		await bench.last('Done.')
+		await bench.idle()
+		assert os.path.exists(os.path.join(work, 'one')) and os.path.exists(os.path.join(work, 'two')), 'an allowed command did not run'
+
+		bench.api.set()
+		await run('tmux', '-L', SOCKET, 'send-keys', '-t', f'={bench.name}:', '!')
+		await bench.until(bench.screen, lambda screen: '!   Type your message' in screen, 5, 'shell mode')
+		await bench.send('touch ran')
+		await bench.until(request, lambda text: 'touch ran' in text, 10, 'the message sent in shell mode')
+		await bench.idle()
+		assert not os.path.exists(os.path.join(work, 'ran')), 'a message ran as a shell command'
+
+		with open(os.path.join(work, 'my notes.txt'), 'w') as file:
+			file.write('plums')
+		await bench.send('read @my\\ notes.txt') # Enter would pick from the list of files
+		await bench.until(request, lambda text: 'plums' in text, 10, 'the file in the message')
+		await bench.idle()
+
+		bench.api.set(tool=shell('tail -f /dev/null'))
+		await bench.send('hold on')
 		await bench.page.locator('.status-stop').wait_for(timeout=10_000)
+		await bench.until(bench.screen, lambda screen: 'tail -f /dev/null (' in screen, 10, 'the command to start')
+		await bench.send('first thing')
+		await bench.send('second thing')
+		bench.api.set()
+		await bench.page.locator('.status-stop').click()
+		await bench.until(request, lambda text: 'first thing' in text and 'second thing' in text, 10, 'the messages that waited')
+		await bench.idle()
+		shown = await bench.page.locator('#chat-log .msg-user').all_inner_texts()
+		assert sum(text.count('first thing') for text in shown) == 1 == sum(text.count('second thing') for text in shown), f'the messages that waited show as {shown[-3:]}'
+
+		bench.api.set(tool=('run_shell_command', {'command': 'touch waited; tail -f /dev/null', 'description': 'Wait', 'is_background': False}))
+		await bench.send('wait for me')
+		await bench.card('Allow execution')
+		await run('tmux', '-L', SOCKET, 'send-keys', '-t', f'={bench.name}:', '1') # in the terminal: no hook says it was answered
+		await bench.page.locator('.status-stop').wait_for(timeout=4_000)
 		await asyncio.sleep(1)
 		await bench.page.locator('.status-stop').click()
 		await bench.page.locator('.interrupted').wait_for(timeout=10_000)
@@ -525,6 +574,8 @@ async def check_qwen(bench: Bench):
 		await bench.until(bench.screen, lambda screen: 'esc to cancel' in screen, 10, 'the turn to start')
 		await bench.page.locator('.status-stop').click()
 		await bench.idle()
+		await asyncio.sleep(2)
+		assert 'esc to cancel' not in await bench.screen(), 'the stopped message was sent again'
 		bench.api.set()
 		await bench.send('carry on')
 		await bench.last('Done.')

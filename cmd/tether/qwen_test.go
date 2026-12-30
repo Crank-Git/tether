@@ -171,11 +171,25 @@ func TestQwenBox(t *testing.T) {
 	for line, want := range map[string]string{
 		">   Type your message or @path/to/file": "",
 		"*   Type your message or @path/to/file": "",
+		"!   Type your message or @path/to/file": "",
 		"> make a file \u200b":                   "make a file",
+		">\n    second\n    third":               "…",
 	} {
 		lines := strings.Split(strings.Replace(qwenBoxScreen, "%s", line, 1), "\n")
-		if got, ok := qwenBox(lines); !ok || got != want {
+		if _, got, ok := qwenBox(lines); !ok || got != want {
 			t.Errorf("qwenBox(%q) = %q, %v", line, got, ok)
+		}
+	}
+}
+
+func TestQwenDraft(t *testing.T) {
+	for line, want := range map[string]bool{
+		"\x1b[38;2;137;180;250m> \x1b[39mrun it\x1b[4m \x1b[0m":                                           true,
+		"\x1b[38;2;137;180;250m> \x1b[4m\x1b[39mr\x1b[0m\x1b[38;2;146;146;155mun the tests\x1b[39m":       false, // suggested
+		"\x1b[38;2;137;180;250m> \x1b[4m\x1b[39m \x1b[0m\x1b[38;2;146;146;155m Type your message\x1b[39m": false,
+	} {
+		if got := qwenDraft(strings.Replace(qwenBoxScreen, "%s", line, 1)); got != want {
+			t.Errorf("qwenDraft(%q) = %v", line, got)
 		}
 	}
 }
@@ -220,6 +234,108 @@ func TestQwenPrompt(t *testing.T) {
 	reply := strings.Replace(strings.Replace(qwenBoxScreen, "◆︎ Done.", "◆︎ Pick one:\n  1. this\n  2. that", 1), "%s", ">   Type your message", 1)
 	if p, ok := qwenPrompt(strings.Split(reply, "\n")); ok {
 		t.Errorf("a list in a reply was taken for a menu: %+v", p)
+	}
+}
+
+// Three calls in one turn, with Qwen Code asking about the second. %s is its line, what it does and the question.
+const qwenBatch = `  > do it all
+
+  o Shell git status (Look)
+%s
+
+   › 1. Yes, allow once
+     2. No, suggest changes (esc)
+
+  ? WriteFile Writing to new.txt
+
+  ⠏ Waiting for user confirmation...`
+
+func TestQwenPromptTool(t *testing.T) {
+	const (
+		ask  = "\n\n   Allow execution of: 'git'?"
+		edit = "\n\n   Apply this change?"
+	)
+	call := func(id, name, input string) ChatEvent { return toolEvent(id, name, json.RawMessage(input)) }
+	long := strings.Repeat("echo some words\n", 20) + "touch last"
+	quoted, _ := json.Marshal(map[string]string{"command": long})
+	calls := []ChatEvent{
+		call("new", "Write", `{"file_path":"/a/new.txt","content":"- one\ntwo"}`), // the hook's: the last of the turn
+		call("status", "Bash", `{"command":"git status"}`),
+		call("push", "Bash", `{"command":"git push --force"}`),
+		call("pushes", "Bash", `{"command":"git push --force && git push --tags"}`),
+		call("a", "Edit", `{"file_path":"/a/a.txt","old_string":"beta","new_string":"BETA two"}`),
+		call("b", "Edit", `{"file_path":"/a/b.txt","old_string":"beta","new_string":"BETA two"}`),
+		call("b2", "Edit", `{"file_path":"/a/b.txt","old_string":"elt","new_string":"ELT"}`),
+		call("long", "Bash", string(quoted)),
+		call("plan", "ExitPlanMode", `{"plan":"Do it"}`),
+	}
+	const head = "echo some words\n     echo some words"
+	keys := map[string]bool{}
+	for _, c := range []struct{ screen, want, body string }{
+		{"  ? Shell git push --force (Push) ←\n\n     git push --force" + ask, "push", ""},
+		{"  ? Shell git push --force && git push --tags          ←\n    (Push)\n\n     git push --force &&\n     git push --tags" + ask, "pushes", ""},
+		{"  ? Shell git push --mirror (Push) ←\n\n     git push --mirror" + ask, "", "Shell git push --mirror (Push)\n\ngit push --mirror"},
+		{"  ? Edit a.txt ←\n\n   1   alpha\n   2 - beta\n   2 + BETA two\n   3   delta" + edit, "a", ""},
+		{"  ? Edit b.txt ←\n\n   1   alpha\n   2 - beta\n   2 + BETA two\n   3   delta" + edit, "b", ""},
+		{"  ? Edit b.txt ←\n\n   2   BETA two\n   3 - delta\n   3 + dELTa" + edit, "b2", ""},
+		{"  ? Edit b.txt ←\n\n   2   beta\n   3 - gamma" + edit, "", "Edit b.txt\n\n2   beta\n3 - gamma"},
+		{"  ? WriteFile Writing to new.txt ←\n\n   1 - one\n   2 two" + edit, "new", ""},
+		{"  ? ExitPlanMode Plan: ←\n\n     Do it\n\n   Would you like to proceed?", "plan", ""},
+		{"  ? Shell " + head + " ←\n\n     " + head + "\n     ... last 19 lines hidden ..." + ask, "long", ""},
+		{"    echo some words\n    touch last (Many)\n\n     " + head + "\n     ... last 19 lines hidden ..." + ask, "long", ""},                                                          // its line is above the pane
+		{"  ? Shell rm -rf x (Tidy) ←\n\n     rm -rf x\n     ? Shell git status ←\n\n     git status" + ask, "", "Shell rm -rf x (Tidy)\n\nrm -rf x\n? Shell git status ←\n\ngit status"}, // a command that looks like the menu of another
+		{"←\n\n     git status --short" + ask, "", "> do it all\n\n  o Shell git status (Look)\n←\n\n     git status --short"},
+		{"  ? WebFetch Fetching https://example.com ←\n\n     Fetch https://example.com\n\n   Do you want to proceed?", "", "WebFetch Fetching https://example.com\n\nFetch https://example.com"},
+	} {
+		p, ok := qwenPrompt(strings.Split(strings.Replace(qwenBatch, "%s", c.screen, 1), "\n"))
+		if !ok || p.after != 1 {
+			t.Fatalf("no menu, or not one more call: %+v in\n%s", p, c.screen)
+		}
+		got := ""
+		if tool := promptTool(p, "", &calls[0]); tool != nil && tool.ID != "new" {
+			t.Errorf("the hook's call was taken for %q", c.screen)
+		}
+		if tool := qwenPromptTool(p, calls); tool != nil {
+			got = tool.ID
+		}
+		if got != c.want || c.body != "" && p.Body != c.body {
+			t.Errorf("call = %q, want %q, body %q for\n%s", got, c.want, p.Body, c.screen)
+		}
+		keys[p.key()] = true
+	}
+	if len(keys) != 14 {
+		t.Errorf("%d keys for 14 prompts", len(keys))
+	}
+	again := strings.Replace(qwenBatch, "%s", "  ? Shell ls (List) ←\n\n     ls"+ask, 1)
+	first, _ := qwenPrompt(strings.Split(again, "\n"))
+	second, _ := qwenPrompt(strings.Split(strings.Replace(again, "  ? WriteFile", "  o WriteFile", 1), "\n"))
+	if first.key() == second.key() {
+		t.Error("the same command twice in a turn has one key")
+	}
+}
+
+func TestQwenMessage(t *testing.T) {
+	for text, want := range map[string]string{
+		"read @a.txt":                               "read @a.txt ",
+		`read @my\ old\ notes.txt`:                  `read @my\ old\ notes.txt `,
+		"read @a.txt now":                           "read @a.txt now",
+		"mail me@example.com":                       "mail me@example.com",
+		"see " + uploadsDir() + "/qwen-app-1/a.png": "see @" + uploadsDir() + "/qwen-app-1/a.png ",
+	} {
+		if got := qwenMessage(text); got != want {
+			t.Errorf("qwenMessage(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestQwenOneShot(t *testing.T) {
+	for args, want := range map[string]bool{
+		"": false, "--yolo": false, "-c": false, "--model x": false, "--model=x -y": false, "--resume 0123 --yolo": false, "-i hello": false,
+		"mcp list": true, "fix": true, "--yolo fix": true, "--model x fix": true, "--model=x fix": true, "-p fix": true, "--prompt=fix": true, "--version": true,
+	} {
+		if got := qwenOneShot(strings.Fields(args)); got != want {
+			t.Errorf("qwenOneShot(%q) = %v", args, got)
+		}
 	}
 }
 

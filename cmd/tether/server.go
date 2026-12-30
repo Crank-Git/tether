@@ -460,6 +460,13 @@ func scanLive(keep func(string) bool) ([]liveSession, map[string]bool, error) {
 				st.State, ls.State = "idle", "idle"
 			}
 		}
+		if isQwen(l.Name) && ls.State != "running" { // no hook says that a prompt was answered in its terminal, or that the next one came up
+			if qwenMenu(l.Name) {
+				ls.State = "waiting"
+			} else if ls.State == "waiting" && paneActivity(l.Name) != "" {
+				ls.State = "working"
+			}
+		}
 		if ls.State == "idle" {
 			if b := paneBackground(l.Name); b != "" {
 				ls.State, ls.Background = "background", b // Claude's turn is over but shells or agents it started still run
@@ -469,7 +476,7 @@ func scanLive(keep func(string) bool) ([]liveSession, map[string]bool, error) {
 		}
 		if title, ok := pendingRename(l.Name); ok {
 			ls.Title, ls.Renaming = title, true
-			if st.State == "idle" { // e.g. Claude went idle after tether interrupted it, which fires no hook
+			if st.State == "idle" && ls.State != "waiting" { // e.g. Claude went idle after tether interrupted it, which fires no hook
 				go flushRename(l.Name)
 			}
 		}
@@ -859,7 +866,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if p, ok := panePrompt(l.Name); ok && p.cancel {
 			// Claude Code's idle_prompt notification also fires while a question waits unanswered, so the
 			// menu on screen may be that question, which already has its own card
-			if _, asking := pendingAsk(path); asking {
+			if _, asking := sessionAsk(l.Name, path); asking {
 				resp["state"] = "waiting"
 				break
 			}
@@ -870,7 +877,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		// Not a question in the transcript: it already has its own card, and a second one read off the
 		// screen would answer Claude's menu behind that card's back.
 		if p, ok := panePrompt(l.Name); ok && p.cancel {
-			if _, asking := pendingAsk(path); asking {
+			if _, asking := sessionAsk(l.Name, path); asking {
 				resp["state"] = "waiting"
 				break
 			}
@@ -881,7 +888,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["activity"] = paneActivity(l.Name)
 	case "waiting":
-		if _, asking := pendingAsk(path); !asking {
+		if _, asking := sessionAsk(l.Name, path); !asking {
 			if p, ok := panePrompt(l.Name); ok {
 				p.Tool = promptTool(p, path, readStates()[l.Name].Tool)
 				p.Key = p.key()
@@ -1161,7 +1168,14 @@ func (s *server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 // answerAsk types the keys that answer the pending AskUserQuestion with this id, and checks it closed.
 func (s *server) answerAsk(name, path, id string, keys []string) error {
 	// the question is in the transcript a moment before its menu is on screen, and keys sent before that are lost
-	waitCleared(3*time.Second, func() bool { _, ok := panePrompt(name); return ok })
+	waitCleared(3*time.Second, func() bool {
+		_, shown := panePrompt(name)
+		_, asking := sessionAsk(name, path)
+		return shown && asking
+	})
+	if _, asking := sessionAsk(name, path); !asking {
+		return errQwenMenu
+	}
 	focusMenu(name)
 	if err := sendFirstKey(name, keys[0]); err != nil {
 		return err
@@ -1175,11 +1189,12 @@ func (s *server) answerAsk(name, path, id string, keys []string) error {
 	undo := markAnswered(name) // before the question closes, so no poll sees "waiting" with nothing to show
 	s.forgetLive()
 	// The keys only work if Claude's menu behaves as measured; check the question really closed.
-	if !waitCleared(6*time.Second, func() bool { p, ok := pendingAsk(path); return !ok || p.ID != id }) {
+	if !waitCleared(6*time.Second, func() bool { p, ok := sessionAsk(name, path); return !ok || p.ID != id }) {
 		undo()
 		s.forgetLive()
 		return errors.New(agentName(name) + " did not take the answer: open the terminal and answer there")
 	}
+	s.qwenNext(name, undo)
 	return nil
 }
 
@@ -1237,11 +1252,15 @@ func (s *server) pickOption(name string, p Prompt, n int) error {
 	}
 	undo := markAnswered(name) // before the menu closes, so no poll sees "waiting" with nothing to show
 	s.forgetLive()
-	if !waitCleared(4*time.Second, func() bool { q, ok := panePrompt(name); return !ok || q.Question != p.Question }) {
+	if !waitCleared(4*time.Second, func() bool {
+		q, ok := panePrompt(name)
+		return !ok || q.Question != p.Question || q.qwen && q.key() != p.key()
+	}) {
 		undo()
 		s.forgetLive()
 		return errors.New(agentName(name) + " did not take the choice: open the terminal and answer there")
 	}
+	s.qwenNext(name, undo)
 	return nil
 }
 
@@ -1404,6 +1423,11 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		// what the screen says, not its spinner or seconds, which the page counts itself
 		out, _ := tmux("capture-pane", "-p", "-t", "="+name+":")
 		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		if isQwen(name) {
+			p, _ := qwenPrompt(lines)
+			words, _, _ := strings.Cut(qwenActivity(lines), " (")
+			return sig + p.Question + p.key() + words
+		}
 		for i := len(lines) - 1; i >= 0 && i >= len(lines)-20 && st.State != "idle"; i-- {
 			if m := activityRe.FindStringSubmatch(strings.TrimSpace(lines[i])); m != nil {
 				sig += m[1] + " (" // the time has come up

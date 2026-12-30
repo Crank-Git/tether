@@ -964,7 +964,9 @@ func promptTool(p Prompt, path string, hook *ChatEvent) *ChatEvent {
 			calls = append(calls, e)
 		}
 	}
-	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	if p.qwen {
+		return qwenPromptTool(p, calls)
+	}
 	var best *ChatEvent
 	most := -1
 	for i, c := range calls {
@@ -1072,12 +1074,19 @@ func stopClaude(name, path string) error {
 	since := time.Now().UnixMilli()
 	interrupted := func() bool { at, _ := lastInterrupt(path); return at >= since }
 	drafted := hasDraft(name) // typed in the terminal: not ours to clear
+	queued := isQwen(name) && slices.ContainsFunc(paneLines(name), qwenQueueRe.MatchString)
 	for range 3 {
 		if err := pressKeys(name, []string{"Escape"}); err != nil {
 			return err
 		}
 		if !waitCleared(1500*time.Millisecond, func() bool { return interrupted() || paneActivity(name) == "" }) {
 			continue
+		}
+		if queued && !drafted { // they're in its box now, and start the next turn, as with Claude
+			if waitCleared(500*time.Millisecond, func() bool { return hasDraft(name) }) {
+				return pressKeys(name, []string{"Enter"})
+			}
+			return nil
 		}
 		if drafted || !waitCleared(500*time.Millisecond, func() bool { return interrupted() || hasDraft(name) }) || interrupted() {
 			return nil
@@ -1189,6 +1198,12 @@ func sendText(name, text string, now bool) error {
 	}
 	target := "=" + name + ":"
 	if isQwen(name) {
+		if text == "" { // Enter would send the message it suggests in an empty box
+			return nil
+		}
+		if err := qwenReady(name); err != nil {
+			return err
+		}
 		text, now = qwenMessage(text), false // Enter alone gives it to the running turn
 	}
 	if text != "" {
@@ -1304,10 +1319,18 @@ type Prompt struct {
 	Key      string         `json:"key,omitempty"`  // which prompt this is, sent back with the answer
 	trust    bool           // the folder trust screen
 	cancel   bool           // the line under the options is Claude Code's "Esc to cancel" hint
+
+	qwen  bool   // Qwen Code's
+	call  string // Qwen Code: the line of the call it's about, "" when that's above the pane
+	shown string // Qwen Code: what's under that line
+	after int    // Qwen Code: how many calls it asks about next
 }
 
 // key tells prompts with the same question apart: the tool call it's about, or else what's on screen.
 func (p Prompt) key() string {
+	if p.qwen { // the same call can come twice in a turn
+		return labelHash(strconv.Itoa(p.after) + squash(p.Body))
+	}
 	if p.Tool != nil && p.Tool.ID != "" {
 		return p.Tool.ID
 	}

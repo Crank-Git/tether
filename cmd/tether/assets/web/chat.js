@@ -864,6 +864,7 @@ function renderEvent(v, e) {
 			break;
 		}
 		if (e.text) unshowSent(v, c.pending.find((p) => p.sent && joinedMatch(p, e.text.trim())));
+		if (e.text && isQwen(v.name)) c.pending.filter((p) => p.sent && `\n${atSpaces(e.text)}\n`.includes(`\n${atSpaces(p.text)}\n`)).forEach((p) => unshowSent(v, p)); // stopped, it takes the ones that waited as one
 		if (e.text) c.said.push(e.text.trim());
 		const wrap = el('div', 'msg-user-wrap');
 		const up = uploadImages(v, e.text && e.img ? dropImageTags(e.text) : e.text || '');

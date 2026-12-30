@@ -74,10 +74,11 @@ class FakeAPI:
 		tools       = [tool['function']['name'] for tool in request.get('tools', [])]
 		if 'run_shell_command' in tools: # not one for the session's title or its memory
 			self.asked = json.dumps(request)
-		use         = self.tool and self.tool[0] in tools and request['messages'][-1]['role'] != 'tool'
+		calls       = self.tool if isinstance(self.tool, list) else [self.tool] if self.tool else []
+		use         = calls and calls[0][0] in tools and request['messages'][-1]['role'] != 'tool'
 		answer      = {'role': 'assistant', 'content': None if use else self.text}
 		if use:
-			answer['tool_calls'] = [{'index': 0, 'id': f'call_{self.calls}', 'type': 'function', 'function': {'name': self.tool[0], 'arguments': json.dumps(self.tool[1])}}]
+			answer['tool_calls'] = [{'index': i, 'id': f'call_{self.calls}_{i}', 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(given)}} for i, (name, given) in enumerate(calls)]
 		reply = {'id': f'chat_{self.calls}', 'created': 1, 'model': request['model']}
 		usage = {'prompt_tokens': 1000, 'completion_tokens': 5, 'total_tokens': 1005}
 		stop  = 'tool_calls' if use else 'stop'
@@ -142,7 +143,7 @@ class FakeAPI:
 		Choose how the next messages are answered.
 
 		:param mode: reply, refusal, or a key of ERRORS.
-		:param tool: The name and input of a tool to call before replying.
+		:param tool: The name and input of a tool to call before replying. For Qwen Code also a list of them, for one turn.
 		:param delay: Seconds before each answer.
 		:param text: What a reply says.
 		'''
