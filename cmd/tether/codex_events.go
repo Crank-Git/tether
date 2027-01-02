@@ -83,10 +83,15 @@ func (b *codexBridge) observe(m codexWire) {
 				}
 				return
 			}
-			var v struct{ Thread codexThread }
+			var v struct {
+				Thread codexThread
+				codexThreadSettings
+			}
 			if json.Unmarshal(m.Result, &v) == nil && !v.Thread.Ephemeral && uuidRe.MatchString(v.Thread.ID) {
 				b.resume = nil
 				b.thread, b.cwd, b.title = v.Thread.ID, v.Thread.Cwd, v.Thread.Name
+				b.settings, b.models = v.codexThreadSettings, nil
+				b.settings.Effort = v.ReasoningEffort
 				b.busy, b.turn, b.err, b.queue, b.requests = false, "", "", nil, nil
 				b.edits = nil
 				os.Remove(filepath.Join(contextDir(), b.name+".json"))
@@ -102,11 +107,12 @@ func (b *codexBridge) observe(m codexWire) {
 		return
 	}
 	var v struct {
-		ThreadID   string          `json:"threadId"`
-		RequestID  json.RawMessage `json:"requestId"`
-		ThreadName string          `json:"threadName"`
-		Item       codexItem
-		Turn       struct {
+		ThreadID       string          `json:"threadId"`
+		RequestID      json.RawMessage `json:"requestId"`
+		ThreadName     string          `json:"threadName"`
+		ThreadSettings codexThreadSettings
+		Item           codexItem
+		Turn           struct {
 			ID     string
 			Status string
 			Error  *struct{ Message string }
@@ -119,6 +125,8 @@ func (b *codexBridge) observe(m codexWire) {
 		return
 	}
 	switch m.Method {
+	case "thread/settings/updated":
+		b.settings = v.ThreadSettings
 	case "turn/started":
 		b.busy, b.turn, b.err = true, v.Turn.ID, ""
 	case "turn/completed":

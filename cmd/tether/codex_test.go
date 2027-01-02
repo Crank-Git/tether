@@ -170,6 +170,52 @@ func TestCodexTerminalSession(t *testing.T) {
 	}
 }
 
+func TestCodexSettings(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var up bytes.Buffer
+	const id = "11111111-aaaa-4aaa-8aaa-123456789abc"
+	b := &codexBridge{name: "codex-test-1", up: &up, calls: map[string]string{"1": "thread/resume"}, waiters: map[string]chan codexWire{}}
+	b.observe(codexWire{ID: json.RawMessage("1"), Result: json.RawMessage(`{
+		"thread":{"id":"` + id + `","cwd":"/work"}, "model":"first", "reasoningEffort":"low",
+		"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"}}`)})
+	if st := readStates()[b.name]; st.CodexModel != "first" || st.CodexEffort != "low" || st.CodexMode != "readonly" {
+		t.Fatalf("resume settings: %+v", st)
+	}
+	b.observe(codexWire{Method: "thread/settings/updated", Params: json.RawMessage(`{
+		"threadId":"` + id + `","threadSettings":{"model":"second","effort":"high","approvalPolicy":"on-request",
+		"approvalsReviewer":"auto_review","activePermissionProfile":{"id":":workspace"}}}`)})
+	b.observe(codexWire{Method: "thread/settings/updated", Params: json.RawMessage(`{"threadId":"other","threadSettings":{"model":"other"}}`)})
+	if st := readStates()[b.name]; st.CodexModel != "second" || st.CodexEffort != "high" || st.CodexMode != "review" {
+		t.Fatalf("updated settings: %+v", st)
+	}
+	if err := json.Unmarshal([]byte(`[{"model":"first","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}]`), &b.models); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []codexAction{
+		{Kind: "mode", ThreadID: "old", Mode: "workspace"},
+		{Kind: "mode", ThreadID: id, Mode: "bypass"},
+		{Kind: "mode", ThreadID: id, Mode: "full"},
+		{Kind: "model", ThreadID: id, Model: "unknown", Effort: "low"},
+		{Kind: "model", ThreadID: id, Model: "first", Effort: "high"},
+	} {
+		if _, err := b.action(a, nil); err == nil || up.Len() != 0 {
+			t.Fatalf("accepted invalid action: %+v", a)
+		}
+	}
+	for _, a := range []codexAction{
+		{Kind: "model", ThreadID: id, Model: "first", Effort: "low"},
+		{Kind: "mode", ThreadID: id, Mode: "full", Confirmed: true},
+	} {
+		if wait, err := b.action(a, nil); err != nil || !wait {
+			t.Fatalf("settings request: wait=%v err=%v", wait, err)
+		}
+	}
+	if !strings.Contains(up.String(), `"method":"thread/settings/update","params":{"effort":"low","model":"first","threadId":"`+id+`"}`) ||
+		!strings.Contains(up.String(), `"approvalPolicy":"never","approvalsReviewer":"user","permissions":":danger-full-access","threadId":"`+id+`"`) {
+		t.Fatalf("wrong settings requests: %s", &up)
+	}
+}
+
 func TestCodexBridgeKeepsMainThreadAndScopesApproval(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	var up bytes.Buffer

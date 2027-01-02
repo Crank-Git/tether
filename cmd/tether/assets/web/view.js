@@ -37,13 +37,14 @@ async function openView(name) {
 	closeSettings();
 	$('view').hidden = false;
 	const codex = isCodex(name);
+	$('view').classList.toggle('codex', codex);
 	$('side-item').hidden = codex || isQwen(name);
 	$('car-item').hidden = isQwen(name);
 	giveTheme(name);
 	applyTheme(themeId(name));
 	viewHeader(name, 'running');
 	$('compose-input').value = localStorage.getItem(draftKey(name)) || '';
-	if (!codex) loadCommands(name); // for the / autocomplete
+	loadCommands(name); // for the / autocomplete
 	renderAttached();
 	contextBar(null); // until this session's first poll
 	permMode(null);
@@ -451,7 +452,8 @@ $('compose').onsubmit = (e) => {
 	const typed = input.value;
 	// /model and /effort open the model sheet instead: typed, Claude Code would save them as defaults
 	const prefill = files.length || isQwen(v.name) ? null : interceptSlash(typed);
-	if (prefill) {
+	const permissions = v.codex && !files.length && typed.trim() === '/permissions';
+	if (prefill || permissions) {
 		input.value = '';
 		saveDraft();
 		growCompose();
@@ -461,7 +463,8 @@ $('compose').onsubmit = (e) => {
 			return;
 		}
 		if (window.matchMedia('(pointer: coarse)').matches) input.blur();
-		openSwitchSheet(v, prefill);
+		if (permissions) openPermModes();
+		else openSwitchSheet(v, prefill);
 		return;
 	}
 	const side = !v.codex && !files.length && !carOn(v.name) && !isQwen(v.name) && /^\/btw(?:\s+([\s\S]*))?$/.exec(typed.trim());

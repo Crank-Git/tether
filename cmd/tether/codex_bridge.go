@@ -46,6 +46,8 @@ type codexBridge struct {
 	waiters  map[string]chan codexWire
 	next     uint64
 	thread   string
+	settings codexThreadSettings
+	models   []codexModel
 	resume   *Prompt
 	cwd      string
 	title    string
@@ -258,6 +260,7 @@ func (b *codexBridge) saveState() {
 	st := HookState{State: "running", SessionID: b.thread, Cwd: b.cwd, Updated: time.Now().Unix(), At: time.Now().UnixMilli(), Error: b.err}
 	if b.thread != "" {
 		st.State, st.Transcript = "idle", codexLogPath(b.thread)
+		st.CodexModel, st.CodexEffort, st.CodexMode = b.settings.Model, b.settings.Effort, b.settings.mode()
 		if b.busy {
 			st.State = "working"
 		}

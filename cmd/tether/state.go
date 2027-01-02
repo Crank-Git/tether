@@ -35,6 +35,9 @@ type HookState struct {
 	Error       string     `json:"error,omitempty"` // the API error that ended Qwen Code's turn, which its transcript leaves out
 	CodexPrompt *Prompt    `json:"codex_prompt,omitempty"`
 	CodexAsk    *ChatEvent `json:"codex_ask,omitempty"`
+	CodexModel  string     `json:"codex_model,omitempty"`
+	CodexEffort string     `json:"codex_effort,omitempty"`
+	CodexMode   string     `json:"codex_mode,omitempty"`
 }
 
 // when is the time a state was written: At, or Updated for a state written before At existed.

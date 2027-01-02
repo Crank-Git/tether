@@ -414,7 +414,12 @@ var modelCache struct {
 
 // handleModels returns what /model offers, without the entry that only stands for another one.
 func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.hookSessionNamed(r.URL.Query().Get("name"))
+	name := r.URL.Query().Get("name")
+	if isCodex(name) {
+		s.handleCodexAction(w, r, name, codexAction{Kind: "models"})
+		return
+	}
+	l, ok := s.hookSessionNamed(name)
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
@@ -452,10 +457,15 @@ func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
 // it the default for every new one.
 func (s *server) handleModel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name  string `json:"name"`
-		Label string `json:"label"`
+		Name                    string `json:"name"`
+		Label                   string `json:"label"`
+		ThreadID, Model, Effort string
 	}
 	if !readJSON(w, r, &req) {
+		return
+	}
+	if isCodex(req.Name) {
+		s.handleCodexAction(w, r, req.Name, codexAction{Kind: "model", ThreadID: req.ThreadID, Model: req.Model, Effort: req.Effort})
 		return
 	}
 	l, ok := s.hookSessionNamed(req.Name)
@@ -599,10 +609,16 @@ func screenMode(lines []string) string {
 // passes other modes, and one of them could let something through.
 func (s *server) handleMode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name string `json:"name"`
-		Mode string `json:"mode"`
+		Name      string `json:"name"`
+		Mode      string `json:"mode"`
+		ThreadID  string
+		Confirmed bool
 	}
 	if !readJSON(w, r, &req) {
+		return
+	}
+	if isCodex(req.Name) {
+		s.handleCodexAction(w, r, req.Name, codexAction{Kind: "mode", ThreadID: req.ThreadID, Mode: req.Mode, Confirmed: req.Confirmed})
 		return
 	}
 	l, ok := s.hookSessionNamed(req.Name)

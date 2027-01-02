@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -119,6 +120,9 @@ type codexAction struct {
 	N       int
 	Now     bool
 	Answers []Answer
+
+	ThreadID, Model, Effort, Mode string
+	Confirmed                     bool
 }
 
 func (b *codexBridge) handleAction(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +161,19 @@ func (b *codexBridge) handleAction(w http.ResponseWriter, r *http.Request) {
 				httpError(w, errors.New(m.Error.Message), http.StatusConflict)
 				return
 			}
+			if a.Kind == "models" {
+				var list struct{ Data []codexModel }
+				if err := json.Unmarshal(m.Result, &list); err != nil {
+					httpError(w, err, http.StatusBadGateway)
+					return
+				}
+				models := slices.DeleteFunc(list.Data, func(m codexModel) bool { return m.Hidden })
+				b.mu.Lock()
+				b.models = models
+				b.mu.Unlock()
+				writeJSON(w, map[string]any{"models": models})
+				return
+			}
 		case <-r.Context().Done():
 			return
 		case <-b.ctx.Done():
@@ -183,6 +200,16 @@ func (b *codexBridge) action(a codexAction, waiter chan codexWire) (bool, error)
 	}
 	thread := map[string]string{"threadId": b.thread}
 	switch a.Kind {
+	case "models":
+		return true, b.call("model/list", map[string]any{"modelProvider": b.settings.ModelProvider, "limit": 100}, waiter)
+	case "model", "mode":
+		if a.ThreadID != b.thread {
+			return false, errors.New("the Codex conversation changed")
+		}
+		if err := b.settingsUpdate(a, thread); err != nil {
+			return false, err
+		}
+		return true, b.call("thread/settings/update", thread, waiter)
 	case "send":
 		if strings.TrimSpace(a.Text) == "" {
 			return false, errors.New("write a message first")
@@ -288,7 +315,7 @@ func (b *codexBridge) startTurn(text string, steer bool, waiter chan codexWire) 
 	return nil
 }
 
-func codexControl(ctx context.Context, name string, a codexAction) error {
+func codexControl(ctx context.Context, name string, a codexAction, reply *json.RawMessage) error {
 	if !isCodex(name) || !validName(name) {
 		return errors.New("unknown Codex session")
 	}
@@ -318,7 +345,7 @@ func codexControl(ctx context.Context, name string, a codexAction) error {
 		}
 		return fmt.Errorf("Codex returned %s", resp.Status)
 	}
-	return nil
+	return json.NewDecoder(resp.Body).Decode(reply)
 }
 
 func (s *server) handleCodexAction(w http.ResponseWriter, r *http.Request, name string, action codexAction) {
@@ -326,10 +353,19 @@ func (s *server) handleCodexAction(w http.ResponseWriter, r *http.Request, name 
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
-	if err := codexControl(r.Context(), name, action); err != nil {
+	if (action.Kind == "model" || action.Kind == "mode") && action.Model == "" && action.Mode == "" {
+		if err := codexPicker(name, action.ThreadID, action.Kind); err != nil {
+			httpError(w, err, http.StatusConflict)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+		return
+	}
+	var reply json.RawMessage
+	if err := codexControl(r.Context(), name, action, &reply); err != nil {
 		httpError(w, err, http.StatusConflict)
 		return
 	}
 	s.forgetLive()
-	writeJSON(w, map[string]bool{"ok": true})
+	writeJSON(w, reply)
 }

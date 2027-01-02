@@ -324,6 +324,19 @@
 	<div class="dialog-actions"><button type="button" class="btn ghost" id="rewind-close">Cancel</button></div>
 </dialog>
 
+<dialog id="codex-model-dialog" class="dialog" aria-labelledby="codex-model-title">
+	<p class="dialog-title" id="codex-model-title" tabindex="-1" autofocus>Model and effort</p>
+	<label class="sheet-label" for="codex-model">Model</label>
+	<select id="codex-model"></select>
+	<label class="sheet-label" for="codex-effort">Reasoning effort</label>
+	<select id="codex-effort"></select>
+	<p class="ask-err" id="codex-model-err" role="alert"></p>
+	<div class="dialog-actions">
+		<button type="button" class="btn ghost" id="codex-model-close">Cancel</button>
+		<button type="button" class="btn primary" id="codex-model-apply">Switch</button>
+	</div>
+</dialog>
+
 <dialog id="perm-dialog" class="dialog">
 	<p class="dialog-title">Permissions</p>
 	<div id="perm-opts" class="ask-opts"></div>

@@ -44,6 +44,7 @@ function renderModelChip(v, m) {
 	const item = $('model-item'); // the same in the phone's menu
 	if (!v || !m) { chip.hidden = effort.hidden = item.hidden = true; return; }
 	const st = chipChat(v.name);
+	for (const button of [chip, effort, item]) button.setAttribute('aria-controls', v.codex ? 'codex-model-dialog' : 'switch-sheet');
 	const prev = st.status;
 	const status = m.status || '';
 	const req = m.requested || null;
@@ -111,7 +112,8 @@ function renderModelChip(v, m) {
 	chip.setAttribute('aria-label', busy ? chip.title : `Model: ${text}`);
 	const level = m.ultracode ? 'ultracode' : m.effort;
 	item.hidden = false;
-	setText(item.querySelector('.model-now'), busy || !level ? text : `${text} · ${level}`);
+	const label = busy || !level ? text : `${text} · ${level}`;
+	setText(item.querySelector('.model-now'), v.codex && !m.id ? '' : label);
 	effort.hidden = busy || !level;
 	effort.title = 'Change effort';
 	setText(effort, level || '');
@@ -211,11 +213,72 @@ let dryTimer = 0, drySeq = 0, dryDue = false, applying = false;
 
 const MODEL_LABELS = { fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
 
+async function codexPicker(v, kind) {
+	try {
+		await api('/api/' + kind, { name: v.name, threadId: v.chat.transcript });
+		setMode(v, 'term');
+	} catch (x) { toast(x.message); }
+}
+
+async function openCodexModel(v, prefill) {
+	const current = chipChat(v.name).m, threadId = v.chat.transcript;
+	if (!current?.id) return codexPicker(v, 'model');
+	const dialog = $('codex-model-dialog'), model = $('codex-model'), effort = $('codex-effort');
+	const apply = $('codex-model-apply'), err = $('codex-model-err');
+	$('codex-model-close').onclick = () => dialog.close();
+	model.replaceChildren(new Option('Loading…', ''));
+	effort.replaceChildren();
+	model.disabled = effort.disabled = apply.disabled = true;
+	err.textContent = '';
+	dialog.showModal();
+	let models;
+	try {
+		({ models } = await api('/api/models?' + new URLSearchParams({ name: v.name })));
+		if (!models?.length) throw new Error('Codex returned no models');
+	} catch (x) { err.textContent = x.message; return; }
+	if (!dialog.open || view !== v) return;
+	model.replaceChildren(...models.map((m) => new Option(m.displayName || m.model, m.model)));
+	model.value = models.some((m) => m.model === prefill?.model) ? prefill.model : current.id;
+	if (!model.value) {
+		const option = new Option(current.id + ' (current)', '');
+		option.disabled = true;
+		model.prepend(option);
+		model.value = '';
+	}
+	model.disabled = false;
+	const initialEffort = current.effort || models.find((m) => m.model === current.id)?.defaultReasoningEffort || '';
+	function changed() {
+		apply.disabled = !model.value || (model.value === current.id && effort.value === initialEffort);
+	}
+	function levels(want) {
+		const m = models.find((m) => m.model === model.value);
+		const choices = m?.supportedReasoningEfforts || [];
+		effort.replaceChildren(...choices.map((e) => new Option(e.reasoningEffort, e.reasoningEffort)));
+		effort.disabled = !choices.length;
+		if (!choices.length) effort.add(new Option(m ? 'Default' : current.effort || 'Default', ''));
+		else if (choices.some((e) => e.reasoningEffort === want)) effort.value = want;
+		else if (m.defaultReasoningEffort) effort.value = m.defaultReasoningEffort;
+		changed();
+	}
+	levels(prefill?.effort || current.effort);
+	model.onchange = () => levels(effort.value);
+	effort.onchange = changed;
+	apply.onclick = async () => {
+		apply.disabled = true;
+		try {
+			await api('/api/model', { name: v.name, threadId, model: model.value, effort: effort.value });
+			dialog.close();
+			if (view === v) pollChat(v, true);
+		} catch (x) { err.textContent = x.message; changed(); }
+	};
+}
+
 // openSwitchSheet opens the sheet for a chat, prefilled from /model or /effort typed in the compose box.
 // part shows only the 'model' or the 'effort' choices, under the one that was tapped.
 let sheetFrom = null; // what it opened under, which gets the focus back
 function openSwitchSheet(v, prefill, part = '') {
 	if (!v) return;
+	if (v.codex) return openCodexModel(v, prefill);
 	const st = chipChat(v.name);
 	const m = st.m || { id: '', name: '', effort: '', ultracode: false };
 	sheet.name = v.name;

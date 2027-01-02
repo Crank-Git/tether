@@ -949,7 +949,8 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if isCodex(l.Name) {
 		resp["prompt"], resp["error"] = codex.CodexPrompt, codex.Error
 		resp["context"] = sessionContext(l.Name)
-		resp["model"] = nil
+		resp["model"] = map[string]string{"id": codex.CodexModel, "effort": codex.CodexEffort}
+		resp["mode"] = codex.CodexMode
 		if codex.State == "waiting" && codex.CodexAsk == nil && codex.CodexPrompt == nil {
 			resp["notice"] = "Codex is waiting for an answer in the terminal."
 		}

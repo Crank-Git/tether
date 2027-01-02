@@ -1178,6 +1178,12 @@ pre.has-copy { position: relative; padding-top: 30px; }
 .model-btn.busy, .model-btn:focus-visible { outline: none; color: var(--accent-hi); }
 .menu .model-item { display: flex; justify-content: space-between; gap: 18px; white-space: nowrap; }
 .model-now { color: var(--text-2); }
+#codex-model-title:focus { outline: none; }
+#codex-model + label { margin-top: 14px; }
+@media (max-width: 899px) {
+	.codex .perm-chip { display: none; }
+	.codex .model-now { max-width: calc(100vw - 130px); overflow: hidden; text-overflow: ellipsis; }
+}
 .menu .model-item[hidden], .view[data-mode="term"] .model-item, .view[data-mode="files"] .model-item { display: none; }
 @media (max-width: 899px) { .model-btn:not(.busy) { display: none; } } /* phones: in the menu instead, but a switch under way still shows */
 .view-proj { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; } /* gives way once the branch has, which shrinks first */
@@ -1186,6 +1192,11 @@ pre.has-copy { position: relative; padding-top: 30px; }
 	.view-bar .menu { margin-left: auto; }
 	.view-bar .menu .model-item { display: none; }
 	.view[data-mode="chat"] .view-bar:has(.ctx-bar:not([hidden])) .view-title { max-width: calc(50% - 141px - 100px); } /* clear of the context bar in the middle */
+}
+@media (min-width: 900px) and (max-width: 1350px) {
+	.view.codex[data-mode="chat"] .ctx-bar:not([hidden]) { position: relative; inset: auto; transform: none; min-width: 0; }
+	.codex .view-bar .menu { flex: none; }
+	.codex .view-title { min-width: min(40vw, 440px); }
 }
 .view:is([data-mode="term"], [data-mode="files"]) :is(.model-btn, .perm-chip, #side-item), .model-btn[hidden], .perm-chip[hidden] { display: none; } /* chat only, like the context bar */
 .sheet[data-part="effort"] #sheet-model-row, .sheet[data-part="effort"] #sheet-effort-label, .sheet[data-part="model"] #sheet-effort-row, .sheet[data-part="model"] #sheet-ultra, .sheet[data-part="model"] #sheet-ultra-why { display: none; }

@@ -196,7 +196,8 @@ launchctl load -w ~/Library/LaunchAgents/tether.plist</code></pre>
 		<p>Choose a project and start <b>Codex</b>, or run <code>tether codex</code> in a local terminal. You can pass interactive Codex arguments after <code>tether codex</code>. Reopen a live session from Tether's home screen or with <code>tether attach &lt;name&gt;</code>.</p>
 		<p>Send prompts, answer questions, respond to command and file approvals, and stop a turn from Tether’s chat. Chat and terminal views share the same running Codex conversation. Tether records messages it observes so they appear in Recent and search. Use <b>Recent</b> to resume a conversation or run <code>tether codex resume</code> in a terminal for other saved conversations.</p>
 		<p>If another Codex session has the conversation open, close it there. Codex can take a minute to release it. Tether retries once after 65 seconds, or you can tap <b>Retry</b> in chat. To keep both open, tap <b>Fork a copy</b>. Messages sent to the copy stay separate from the original.</p>
-		<p>Open the terminal for sign-in, workspace trust, slash commands, model and permission controls, and approvals that need Codex’s full permission dialog. The chat integration was tested with Codex CLI 0.180.0.</p>
+		<p>Use Model and Permissions in the chat menu (or the desktop header) to change the model, reasoning effort, or permissions for the current Codex conversation. Full Access requires confirmation.</p>
+		<p>Open the terminal for sign-in, workspace trust, other slash commands, and approvals that need Codex’s full permission dialog. The chat integration was tested with Codex CLI 0.180.0.</p>
 		<p>For a Codex-only setup, build or download the Tether binary and run <code>tether serve -root "$PWD"</code> from the directory that should contain your projects. See <a href="#commands">server options</a> for more. The <code>tether install</code> command sets up the Claude Code hooks and service.</p>
 
 		<h2 id="chat">Chat</h2>
