@@ -214,21 +214,20 @@ let dryTimer = 0, drySeq = 0, dryDue = false, applying = false;
 const MODEL_LABELS = { fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
 
 const codexModelSheet = $('codex-model-dialog');
-const codexResumeNotice = 'End this session and reopen the conversation from Recents to use these controls.';
 
 async function openCodexModel(v, prefill, part) {
-	const current = chipChat(v.name).m, threadId = v.chat?.transcript;
+	const current = chipChat(v.name).m || {}, threadId = v.chat?.transcript;
+	const legacy = !current.id;
 	const model = $('codex-model'), effort = $('codex-effort'), row = $('codex-effort-row');
 	const apply = $('codex-model-apply'), err = $('codex-model-err');
 	model.hidden = row.hidden = apply.hidden = true;
 	// Each opening gets new handlers, even when the model list is unchanged.
 	delete model.dataset.items;
 	delete effort.dataset.items;
-	err.textContent = current?.id ? 'Loading models…' : codexResumeNotice;
+	err.textContent = 'Loading models…';
 	const chip = $(part === 'effort' ? 'effort-chip' : 'model-chip');
 	const anchor = chip.offsetParent ? chip : $('menu-btn');
 	showModelSheet(codexModelSheet, anchor);
-	if (!current?.id) return;
 	let models;
 	try {
 		({ models } = await api('/api/models?' + new URLSearchParams({ name: v.name })));
@@ -237,23 +236,35 @@ async function openCodexModel(v, prefill, part) {
 	if (!codexModelSheet.open || view !== v) return;
 
 	const items = models.map((m) => ({ value: m.model, label: m.displayName || m.model }));
-	const active = models.find((m) => m.model === current.id);
+	const active = models.find((m) => m.model === current.id || m.current);
 	const initialEffort = current.effort || active?.defaultReasoningEffort || '';
 	let choice = models.find((m) => m.model === prefill?.model) || active;
+	let loading = false;
 	let level = prefill?.effort || initialEffort;
 
 	function render() {
-		segmented(model, items, choice?.model, (id) => {
+		segmented(model, items, choice?.model, async (id) => {
 			choice = models.find((m) => m.model === id);
+			if (legacy && !choice.supportedReasoningEfforts) {
+				model.inert = loading = true;
+				err.textContent = 'Loading reasoning levels…';
+				render();
+				try {
+					const result = await api('/api/models?' + new URLSearchParams({ name: v.name, model: id }));
+					Object.assign(choice, result.models[0]);
+					err.textContent = '';
+				} catch (x) { err.textContent = x.message; }
+				finally { model.inert = loading = false; }
+			}
 			render();
 		});
 		const levels = (choice?.supportedReasoningEfforts || []).map(({reasoningEffort}) => ({ value: reasoningEffort, label: reasoningEffort }));
 		if (!levels.some((e) => e.value === level)) level = choice?.defaultReasoningEffort || levels[0]?.value || '';
 		segmented(effort, levels, level, (value) => { level = value; render(); });
 		row.hidden = !levels.length;
-		apply.disabled = !choice || (choice.model === current.id && level === initialEffort);
+		apply.disabled = !choice || loading || (legacy && !levels.length) || (choice.model === current.id && level === initialEffort);
 	}
-	err.textContent = active ? '' : `Current model: ${current.id}`;
+	err.textContent = current.id && !active ? `Current model: ${current.id}` : '';
 	model.hidden = apply.hidden = false;
 	render();
 	model.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });

@@ -11,6 +11,7 @@ import (
 type codexModel struct {
 	Model                     string `json:"model"`
 	DisplayName               string `json:"displayName"`
+	Current                   bool   `json:"current,omitempty"`
 	Hidden                    bool   `json:"hidden,omitempty"`
 	DefaultReasoningEffort    string `json:"defaultReasoningEffort"`
 	SupportedReasoningEfforts []struct {

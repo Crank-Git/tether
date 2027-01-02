@@ -130,7 +130,7 @@ const CODEX_MODES = [
 
 function permMode(v, mode) {
 	const item = $('perm-item'), chip = $('perm-chip'), modes = v?.codex ? CODEX_MODES : PERM_MODES;
-	if (v) v.perm = v.codex ? mode : mode || v.perm; // a prompt over Claude Code's footer hides it for a moment
+	if (v) v.perm = mode || v.perm; // a prompt over Claude Code's footer hides it for a moment
 	const now = modes.find((m) => m[0] === v?.perm)?.[1] || (v?.codex && mode === 'custom' ? 'Custom' : '');
 	item.hidden = !now && !(v?.codex && v.chat?.transcript);
 	item.querySelector('.model-now').textContent = now;
@@ -141,12 +141,6 @@ function permMode(v, mode) {
 function openPermModes() {
 	const v = view, box = $('perm-opts'), err = $('perm-err');
 	if (!v) return;
-	if (v.codex && !v.perm) {
-		box.replaceChildren();
-		err.textContent = codexResumeNotice;
-		$('perm-dialog').showModal();
-		return;
-	}
 	const modes = v.codex ? CODEX_MODES : PERM_MODES, threadId = v.chat?.transcript;
 	err.textContent = '';
 	box.replaceChildren(...modes.map(([mode, label, about]) => {
@@ -162,7 +156,10 @@ function openPermModes() {
 				if (v.codex) Object.assign(body, { threadId, confirmed: mode === 'full' });
 				await api('/api/mode', body);
 				if (view === v) {
-					if (v.codex) pollChat(v, true);
+					if (v.codex) {
+						if (!v.perm || !chipChat(v.name).m?.id) permMode(v, mode);
+						pollChat(v, true);
+					}
 					else permMode(v, mode);
 				}
 				$('perm-dialog').close();

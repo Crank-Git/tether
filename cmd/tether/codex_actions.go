@@ -353,6 +353,21 @@ func (s *server) handleCodexAction(w http.ResponseWriter, r *http.Request, name 
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
+	if (action.Kind == "models" || action.Kind == "model" || action.Kind == "mode") && readStates()[name].CodexModel == "" {
+		var err error
+		var reply any = map[string]bool{"ok": true}
+		if action.Kind == "models" {
+			reply, err = legacyCodexModels(name, action.Model)
+		} else {
+			err = legacyCodexUpdate(name, action)
+		}
+		if err != nil {
+			httpError(w, err, http.StatusConflict)
+			return
+		}
+		writeJSON(w, reply)
+		return
+	}
 	var reply json.RawMessage
 	if err := codexControl(r.Context(), name, action, &reply); err != nil {
 		httpError(w, err, http.StatusConflict)

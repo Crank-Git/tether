@@ -416,7 +416,7 @@ var modelCache struct {
 func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
 	if isCodex(name) {
-		s.handleCodexAction(w, r, name, codexAction{Kind: "models"})
+		s.handleCodexAction(w, r, name, codexAction{Kind: "models", Model: r.URL.Query().Get("model")})
 		return
 	}
 	l, ok := s.hookSessionNamed(name)
