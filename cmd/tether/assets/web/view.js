@@ -517,7 +517,7 @@ function markUnsent(item, text) {
 	const time = p.wrap.querySelector('.msg-time');
 	if (!item.failed) { if (time.textContent !== text) time.textContent = text; return; }
 	const button = (label, act) => { const b = el('button', 'unsent-btn', label); b.type = 'button'; b.onclick = act; return b; };
-	time.replaceChildren(`Not sent: ${item.failed}`, button('Try again', () => {
+	time.replaceChildren(el('div', 'unsent-error', `Not sent: ${item.failed}`), button('Try again', () => {
 		saveOutbox(outbox().map((i) => (i.id === item.id ? { ...i, failed: undefined } : i)));
 		markUnsent({ ...item, failed: undefined }, 'Sending…');
 		flushOutbox();
