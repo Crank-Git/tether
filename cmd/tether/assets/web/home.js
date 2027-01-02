@@ -75,7 +75,7 @@ function renderLive() {
 		avatar(c.avatar, s.name, dirName(s.cwd), iconURL(s.cwd, s.icon));
 		setText(c.title, s.title || s.prompt || dirName(s.cwd));
 		setText(c.time, ago(lastTouch(s)));
-		setText(c.sub, (isCodex(s.name) ? 'Codex · ' : '') + (s.project || tilde(s.cwd)));
+		setText(c.sub, (isCodex(s.name) || isQwen(s.name) ? agentName(s.name) + ' · ' : '') + (s.project || tilde(s.cwd)));
 		c.sub.title = tilde(s.cwd);
 		const n = unreadCount(s);
 		setText(c.unread, n > 99 ? '99+' : String(n));
@@ -165,7 +165,7 @@ function renderRecent() {
 		const top = el('div', 'row-top');
 		top.append(el('span', 'row-name', t.title || t.prompt), el('span', 'row-time', ago(t.modified)));
 		const bottom = el('div', 'row-bottom');
-		bottom.append(el('span', 'row-sub', tilde(t.cwd)));
+		bottom.append(el('span', 'row-sub', `${t.codex ? 'Codex · ' : t.qwen ? 'Qwen · ' : ''}${tilde(t.cwd)}`));
 		main.append(top, bottom);
 		row.append(av, main);
 		row.onclick = () => resume(t.id, row);
@@ -459,18 +459,18 @@ const newAgent = $('new-agent');
 
 function renderAgentPicker(reset = false) {
 	const wasHidden = newAgent.parentElement.hidden;
-	const codex = pick.codex && !pendingShare;
-	newAgent.options[0].disabled = pick.claude === false;
-	newAgent.options[1].disabled = !codex;
-	newAgent.options[2].disabled = !codex;
-	newAgent.parentElement.hidden = !codex;
+	const codex = pick.codex;
+	const available = { claude: pick.claude !== false, qwen: pick.qwen, codex, resume: codex && !pendingShare };
+	for (const option of newAgent.options) option.disabled = !available[option.value];
+	newAgent.parentElement.hidden = !pick.qwen && !codex;
 	if (reset || wasHidden || newAgent.selectedOptions[0]?.disabled) {
-		newAgent.value = codex && (pick.claude === false || localStorage.getItem('tether.agent') === 'codex') ? 'codex' : 'claude';
+		const saved = localStorage.getItem('tether.agent')?.toLowerCase();
+		newAgent.value = available[saved] && saved !== 'resume' ? saved : ['claude', 'qwen', 'codex'].find((agent) => available[agent]) || 'claude';
 	}
 }
 
 newAgent.onchange = () => {
-	localStorage.setItem('tether.agent', newAgent.value === 'claude' ? 'claude' : 'codex');
+	localStorage.setItem('tether.agent', newAgent.value === 'resume' ? 'codex' : newAgent.value);
 };
 
 async function browse(rel) {
@@ -608,7 +608,7 @@ $('new-btn').onclick = () => {
 // Rename runs Claude's own /rename, which saves the name in the transcript. While Claude is working the
 // server queues it and sends it when the turn ends; the new name shows right away.
 $('view-name').onclick = () => {
-	if (!view || view.codex) return;
+	if (!view) return;
 	$('rename-input').value = $('view-name').textContent;
 	$('rename-dialog').showModal();
 	$('rename-input').select();
@@ -671,7 +671,7 @@ $('new-form').onsubmit = async (e) => {
 	try {
 		const { name } = await api('/api/new', {
 			dir: pick.sel ? `${pick.root}/${pick.sel}` : pick.root,
-			agent: newAgent.value === 'claude' ? 'claude' : 'codex',
+			agent: newAgent.value === 'resume' ? 'codex' : newAgent.value,
 			resume: newAgent.value === 'resume',
 		});
 		startedShared(name);
@@ -718,7 +718,7 @@ $('recent-filter').onkeydown = async (e) => {
 		const top = el('div', 'row-top');
 		top.append(el('span', 'row-name', h.title || tilde(h.cwd)), el('span', 'row-time', ago(h.ts)));
 		const bottom = el('div', 'row-bottom');
-		bottom.append(el('span', 'row-sub msg-hit', `${h.role === 'user' ? 'You' : 'Claude'}: ${h.snippet}`));
+		bottom.append(el('span', 'row-sub msg-hit', `${h.role === 'user' ? 'You' : h.codex ? 'Codex' : h.qwen ? 'Qwen' : 'Claude'}: ${h.snippet}`));
 		main.append(top, bottom);
 		row.append(av, main);
 		row.dataset.key = `m:${h.id}:${h.ts}`;
@@ -733,7 +733,7 @@ $('recent-filter').onkeydown = async (e) => {
 
 function confirmKill(name) {
 	const dlg = $('confirm');
-	$('confirm-text').textContent = `This stops ${isCodex(name) ? 'Codex' : 'Claude'} in ${name}.`;
+	$('confirm-text').textContent = `This stops ${agentName(name)} in ${name}.`;
 	dlg.returnValue = '';
 	dlg.onclose = async () => {
 		document.activeElement?.blur(); // the dialog hands focus back to the button, which then stays lit

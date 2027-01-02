@@ -37,10 +37,7 @@ async function openView(name) {
 	closeSettings();
 	$('view').hidden = false;
 	const codex = isCodex(name);
-	$('view').classList.toggle('codex', codex);
-	$('view-name').disabled = codex;
-	$('mode-item').hidden = codex;
-	$('car-item').hidden = codex;
+	$('side-item').hidden = $('car-item').hidden = codex || isQwen(name);
 	giveTheme(name);
 	applyTheme(themeId(name));
 	viewHeader(name, 'running');
@@ -61,7 +58,7 @@ async function openView(name) {
 	startPolling();
 	showMode(v);
 	if (desktop.matches && v.mode === 'chat') $('compose-input').focus(); // type right away; Tab leaves the box for the other keys
-	if (!codex) selectShared(name); // text just shared into this session, highlighted
+	selectShared(name); // text just shared into this session, highlighted
 }
 
 // Loads the terminal and its fonts, and puts it on the page: not before it's shown, as it's most of
@@ -140,7 +137,7 @@ function showTerminal(v) {
 // The address says when it's the file browser; otherwise it's the chat or the terminal, whichever was last.
 function showMode(v) {
 	const place = filesPlace();
-	setMode(v, place ? 'files' : v.codex || localStorage.getItem('tether.mode') === 'term' ? 'term' : 'chat');
+	setMode(v, place ? 'files' : localStorage.getItem('tether.mode') === 'term' ? 'term' : 'chat');
 	if (place) { v.filesAt = location.hash; openFiles(); }
 }
 
@@ -155,12 +152,11 @@ const MODE_ICONS = {
 function setMode(v, mode) {
 	if (v !== view || v.mode === mode) return;
 	v.mode = mode;
-	if (!v.codex && mode !== 'files') localStorage.setItem('tether.mode', mode);
+	if (mode !== 'files') localStorage.setItem('tether.mode', mode);
 	$('view').dataset.mode = mode;
 	for (const [id, own, label] of [['mode-item', 'term', 'Open terminal'], ['files-item', 'files', 'Files']]) {
-		const back = v.codex ? 'term' : 'chat';
-		const text = mode === own ? (v.codex ? 'Back to terminal' : 'Back to chat') : label;
-		$(id).innerHTML = MODE_ICONS[mode === own ? back : own] + `<span class="label">${text}</span>`;
+		const text = mode === own ? 'Back to chat' : label;
+		$(id).innerHTML = MODE_ICONS[mode === own ? 'chat' : own] + `<span class="label">${text}</span>`;
 		$(id).title = text;
 	}
 	applyFont(v);
@@ -308,9 +304,9 @@ function viewHeader(name, state) {
 	$('view-proj').textContent = isCodex(name) ? [s?.project, 'Codex'].filter(Boolean).join(' · ') : s?.project || '';
 	$('view-proj').title = s ? tilde(s.cwd) : '';
 	document.title = s?.project ? `${s.project}: ${$('view-name').textContent}` : `${$('view-name').textContent} - tether`;
-	$('view-name').title = isCodex(name) ? name : s?.renaming ? 'Renames when Claude finishes this turn' : 'Rename';
+	$('view-name').title = s?.renaming ? `Renames when ${agentName(name)} finishes this turn` : 'Rename';
 	$('view-name').classList.toggle('renaming', !!s?.renaming);
-	avatar($('view-avatar'), name, s ? dirName(s.cwd) : name.replace(/^(claude|codex)-/, ''), s ? iconURL(s.cwd, s.icon) : '');
+	avatar($('view-avatar'), name, s ? dirName(s.cwd) : name.replace(/^(claude|qwen|codex)-/, ''), s ? iconURL(s.cwd, s.icon) : '');
 	badge($('view-state'), state, 'view-state', (state === 'background' && s?.background) || undefined);
 	$('view-shells').hidden = !(state === 'working' && s?.background);
 	$('view-shells').textContent = s?.background || '';
@@ -443,7 +439,7 @@ $('compose').onsubmit = (e) => {
 	e.preventDefault();
 	const now = sendNow;
 	sendNow = false;
-	if (!view || view.codex) return;
+	if (!view) return;
 	const v = view, input = $('compose-input');
 	const files = attached.get(v.name) || [];
 	if (files.some((f) => !f.path)) {
@@ -453,7 +449,7 @@ $('compose').onsubmit = (e) => {
 	stopSpeaking(); // you sent something: what car mode was saying is moot
 	const typed = input.value;
 	// /model and /effort open the model sheet instead: typed, Claude Code would save them as defaults
-	const prefill = files.length ? null : interceptSlash(typed);
+	const prefill = files.length || isQwen(v.name) ? null : interceptSlash(typed);
 	if (prefill) {
 		input.value = '';
 		saveDraft();
@@ -467,7 +463,7 @@ $('compose').onsubmit = (e) => {
 		openSwitchSheet(v, prefill);
 		return;
 	}
-	const side = !files.length && !carOn(v.name) && /^\/btw(?:\s+([\s\S]*))?$/.exec(typed.trim());
+	const side = !v.codex && !files.length && !carOn(v.name) && !isQwen(v.name) && /^\/btw(?:\s+([\s\S]*))?$/.exec(typed.trim());
 	if (side) { // its answer isn't part of the chat
 		input.value = '';
 		saveDraft();
@@ -734,7 +730,7 @@ $('chat').addEventListener('scroll', () => {
 }, { passive: true });
 $('jump').onclick = () => { const box = $('chat'); box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }); };
 $('mode-item').onclick = () => {
-	if (!view || view.codex) return;
+	if (!view) return;
 	if (view.mode !== 'files') { setMode(view, view.mode === 'chat' ? 'term' : 'chat'); return; }
 	localStorage.setItem('tether.mode', 'term');
 	go(view.name);
@@ -742,7 +738,7 @@ $('mode-item').onclick = () => {
 $('files-item').onclick = () => {
 	if (!view) return;
 	if (view.mode !== 'files') { location.hash = view.filesAt || filesHash(view.name); return; } // where you left off
-	if (!view.codex) localStorage.setItem('tether.mode', 'chat');
+	localStorage.setItem('tether.mode', 'chat');
 	go(view.name);
 };
 $('menu-btn').onclick = (e) => { e.stopPropagation(); carMenu(); $('menu').hidden = !$('menu').hidden; };

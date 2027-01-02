@@ -169,6 +169,9 @@ var hintRe = regexp.MustCompile(`\x1b\[(?:0;)?2m`)
 // hasDraft reports whether someone left text in Claude Code's message box.
 func hasDraft(name string) bool {
 	out, _ := tmux("capture-pane", "-e", "-p", "-t", "="+name+":")
+	if isQwen(name) {
+		return qwenDraft(out)
+	}
 	return boxDraft(out)
 }
 
@@ -333,7 +336,7 @@ func (s *server) stopShell(name, path, id string) error {
 
 // handleShells lists a session's background commands.
 func (s *server) handleShells(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.hookSessionNamed(r.URL.Query().Get("name"))
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
@@ -358,7 +361,7 @@ func (s *server) handleShellStop(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errSwitchUnderWay, http.StatusConflict)
 		return
 	}
-	l, ok := s.claudeSessionNamed(req.Name)
+	l, ok := s.hookSessionNamed(req.Name)
 	path, started := sessionTranscript(req.Name)
 	if !ok || !started {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
@@ -411,7 +414,7 @@ var modelCache struct {
 
 // handleModels returns what /model offers, without the entry that only stands for another one.
 func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.hookSessionNamed(r.URL.Query().Get("name"))
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
@@ -455,7 +458,7 @@ func (s *server) handleModel(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	l, ok := s.claudeSessionNamed(req.Name)
+	l, ok := s.hookSessionNamed(req.Name)
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
@@ -560,7 +563,7 @@ func (s *server) handleSide(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errors.New("type a question"), http.StatusBadRequest)
 		return
 	}
-	if _, ok := s.claudeSessionNamed(req.Name); !ok {
+	if _, ok := s.hookSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -602,7 +605,7 @@ func (s *server) handleMode(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	l, ok := s.claudeSessionNamed(req.Name)
+	l, ok := s.hookSessionNamed(req.Name)
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return

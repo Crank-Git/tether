@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -17,6 +19,10 @@ func TestHandleNewCodex(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TETHER_CODEX", bin)
+	self, err := ownBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := &server{newRoot: root, claude: []string{"claude", "--dangerously-skip-permissions"}}
 	var launched []string
 	s.startFn = func(agent, dir string, argv []string) (string, error) {
@@ -30,8 +36,8 @@ func TestHandleNewCodex(t *testing.T) {
 		want             []string
 	}{
 		{"legacy Claude", "", root, false, 200, []string{"claude", root, "claude", "--dangerously-skip-permissions"}},
-		{"Codex", "codex", root, false, 200, []string{"codex", root, bin}},
-		{"Codex picker", "codex", root, true, 200, []string{"codex", root, bin, "resume"}},
+		{"Codex", "codex", root, false, 200, []string{"codex", root, self, "codex-pane", bin}},
+		{"Codex picker", "codex", root, true, 200, []string{"codex", root, self, "codex-pane", bin, "resume"}},
 		{"outside root", "codex", "/", false, 400, nil},
 		{"unknown agent", "other", root, false, 400, nil},
 	} {
@@ -73,20 +79,86 @@ func TestCodexTerminalSession(t *testing.T) {
 	if claude != "claude-"+slug(dir)+"-1" || codex != "codex-"+slug(dir)+"-1" {
 		t.Fatalf("Claude = %q, Codex = %q", claude, codex)
 	}
+	qwen, err := newSession("qwen", dir, []string{"/bin/cat"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := &server{}
+	if list, _, err := s.live(); err != nil || len(list) != 3 {
+		t.Fatalf("mixed live list = %+v, %v", list, err)
+	}
 	if l, ok := s.liveSessionNamed(codex); !ok || l.Cwd != dir || l.State != "running" {
 		t.Fatalf("live Codex = %+v, found = %t", l, ok)
 	}
 	send, _ := json.Marshal(map[string]string{"name": codex, "text": "must not reach the pane"})
-	if w := postJSON(s.handleSend, string(send)); w.Code != http.StatusNotFound {
-		t.Fatalf("Claude send accepted for Codex: %d %s", w.Code, w.Body)
+	if w := postJSON(s.handleSend, string(send)); w.Code != http.StatusConflict {
+		t.Fatalf("send accepted for unbridged Codex: %d %s", w.Code, w.Body)
 	}
 	w := httptest.NewRecorder()
 	s.handleChat(w, httptest.NewRequest(http.MethodGet, "/api/chat?name="+codex, nil))
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("Claude chat accepted for Codex: %d %s", w.Code, w.Body)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Open the terminal") {
+		t.Fatalf("missing terminal guidance for Codex: %d %s", w.Code, w.Body)
 	}
-	if err := killSession(codex); err != nil || sessionExists(codex) || !sessionExists(claude) {
+	if err := killSession(codex); err != nil || sessionExists(codex) || !sessionExists(claude) || !sessionExists(qwen) {
 		t.Fatalf("ending Codex: %v, Codex live = %t, Claude live = %t", err, sessionExists(codex), sessionExists(claude))
+	}
+}
+
+func TestCodexBridgeKeepsMainThreadAndScopesApproval(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var up bytes.Buffer
+	b := &codexBridge{name: "codex-test-1", up: &up, calls: map[string]string{}, waiters: map[string]chan codexWire{}}
+	const thread = "11111111-aaaa-4aaa-8aaa-123456789abc"
+	const titleThread = "22222222-aaaa-4aaa-8aaa-123456789abc"
+	fromApp := func(data string) {
+		t.Helper()
+		var m codexWire
+		if err := json.Unmarshal([]byte(data), &m); err != nil {
+			t.Fatal(err)
+		}
+		b.observe(m)
+	}
+	for _, request := range []string{
+		`{"id":1,"method":"thread/start"}`,
+		`{"id":2,"method":"thread/start","params":{"ephemeral":true}}`,
+	} {
+		if err := b.fromTUI([]byte(request)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fromApp(`{"id":1,"result":{"thread":{"id":"` + thread + `","cwd":"/work"}}}`)
+	fromApp(`{"id":2,"result":{"thread":{"id":"` + titleThread + `","ephemeral":true}}}`)
+	fromApp(`{"method":"item/completed","params":{"threadId":"` + titleThread + `","item":{"type":"agentMessage","text":"private title-generation reply"}}}`)
+	fromApp(`{"method":"turn/started","params":{"threadId":"` + thread + `","turn":{"id":"turn-1"}}}`)
+	fromApp(`{"method":"item/completed","params":{"threadId":"` + thread + `","item":{"type":"userMessage","id":"user-1","content":[{"type":"text","text":"request a test approval"}]}}}`)
+	fromApp(`{"id":9,"method":"item/commandExecution/requestApproval","params":{"threadId":"` + thread + `","turnId":"turn-1","itemId":"cmd","command":"printf test","availableDecisions":["accept","cancel"]}}`)
+	st := readStates()[b.name]
+	if st.SessionID != thread || st.State != "waiting" || st.CodexPrompt == nil || len(st.CodexPrompt.Options) != 2 {
+		t.Fatalf("bad live state: %+v", st)
+	}
+	if _, err := b.action(codexAction{Kind: "send", Text: "should not answer approval"}, nil); err == nil {
+		t.Fatal("message accepted while approval is waiting")
+	}
+	if _, err := b.action(codexAction{Kind: "prompt", Key: "stale", N: 1}, nil); err == nil {
+		t.Fatal("stale approval accepted")
+	}
+	if _, err := b.action(codexAction{Kind: "prompt", Key: st.CodexPrompt.Key, N: 2}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"id":9,"result":{"decision":"cancel"}}`; !strings.Contains(up.String(), want) {
+		t.Fatalf("wire did not cancel the scoped request: %s", &up)
+	}
+	if _, err := b.action(codexAction{Kind: "prompt", Key: st.CodexPrompt.Key, N: 1}, nil); err == nil {
+		t.Fatal("answered approval accepted again")
+	}
+	fromApp(`{"method":"serverRequest/resolved","params":{"threadId":"` + thread + `","requestId":9}}`)
+	fromApp(`{"method":"item/completed","params":{"threadId":"` + thread + `","item":{"type":"agentMessage","text":"Cancelled."}}}`)
+	fromApp(`{"method":"turn/completed","params":{"threadId":"` + thread + `","turn":{"id":"turn-1","status":"completed"}}}`)
+	events, _, err := readChat(codexLogPath(thread), -1)
+	if err != nil || len(events) != 2 || events[0].Text != "request a test approval" || events[1].Text != "Cancelled." {
+		t.Fatalf("unexpected transcript: %+v, %v", events, err)
+	}
+	if st := readStates()[b.name]; st.State != "idle" || st.CodexPrompt != nil {
+		t.Fatalf("approval did not clear: %+v", st)
 	}
 }

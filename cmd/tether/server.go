@@ -87,8 +87,10 @@ type server struct {
 func serve(listen string, skipPermissions, insecure bool, newRoot string) error {
 	claude, err := claudePath()
 	if err != nil {
-		if _, codexErr := codexPath(); codexErr != nil {
-			return fmt.Errorf("install Claude Code or Codex: %w", errors.Join(err, codexErr))
+		_, codexErr := codexPath()
+		_, qwenErr := qwenPath()
+		if codexErr != nil && qwenErr != nil {
+			return fmt.Errorf("install Claude Code, Qwen Code or Codex: %w", errors.Join(err, qwenErr, codexErr))
 		}
 	}
 	if home, _ := os.UserHomeDir(); newRoot == "~" || strings.HasPrefix(newRoot, "~/") {
@@ -145,12 +147,12 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	mux.HandleFunc("GET /api/hotkeys", handleHotkeys)
 	mux.HandleFunc("GET /api/shells", s.handleShells)
 	mux.HandleFunc("GET /api/agent", s.handleAgent)
-	mux.HandleFunc("POST /api/rewind", once(s.handleRewind))
-	mux.HandleFunc("POST /api/side", once(s.handleSide))
-	mux.HandleFunc("POST /api/mode", once(s.handleMode))
+	mux.HandleFunc("POST /api/rewind", once(claudeOnly(s.handleRewind)))
+	mux.HandleFunc("POST /api/side", once(claudeOnly(s.handleSide)))
+	mux.HandleFunc("POST /api/mode", once(claudeOnly(s.handleMode)))
 	mux.HandleFunc("POST /api/shells/stop", s.handleShellStop)
-	mux.HandleFunc("GET /api/models", s.handleModels)
-	mux.HandleFunc("POST /api/model", s.handleModel)
+	mux.HandleFunc("GET /api/models", claudeOnly(s.handleModels))
+	mux.HandleFunc("POST /api/model", claudeOnly(s.handleModel))
 	mux.HandleFunc("POST /api/update", s.handleUpdate)
 	mux.HandleFunc("GET /api/releases", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, changelog()) })
 	mux.HandleFunc("GET /api/keys", s.handleKeys)
@@ -180,7 +182,7 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	mux.HandleFunc("GET /api/chat", s.handleChat)
 	mux.HandleFunc("GET /api/commands", s.handleCommands)
 	mux.HandleFunc("POST /api/send", once(s.handleSend))
-	mux.HandleFunc("POST /api/switch", s.handleSwitch)
+	mux.HandleFunc("POST /api/switch", claudeOnly(s.handleSwitch))
 	mux.HandleFunc("POST /api/switch/cancel", s.handleSwitchCancel)
 	mux.HandleFunc("POST /api/switch/now", s.handleSwitchNow)
 	mux.HandleFunc("POST /api/switch/dismiss", s.handleSwitchDismiss)
@@ -190,8 +192,8 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	mux.HandleFunc("POST /api/answer", once(s.handleAnswer))
 	mux.HandleFunc("POST /api/key", s.handleKey)
 	mux.HandleFunc("POST /api/prompt", once(s.handlePrompt))
-	mux.HandleFunc("POST /api/claude-login", s.handleClaudeLogin)
-	mux.HandleFunc("POST /api/claude-login-code", s.handleClaudeLoginCode)
+	mux.HandleFunc("POST /api/claude-login", claudeOnly(s.handleClaudeLogin))
+	mux.HandleFunc("POST /api/claude-login-code", claudeOnly(s.handleClaudeLoginCode))
 	mux.HandleFunc("POST /api/transcribe", s.handleTranscribe)
 	mux.HandleFunc("GET /api/push", s.handlePushState)
 	mux.HandleFunc("POST /api/push", s.handlePush)
@@ -201,8 +203,8 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	mux.HandleFunc("POST /api/settings/voices", s.handleVoices)
 	mux.HandleFunc("GET /api/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/setup/hooks", s.handleAddHooks)
-	mux.HandleFunc("POST /api/explain", s.handleExplain)
-	mux.HandleFunc("GET /api/speech", s.handleSpeech)
+	mux.HandleFunc("POST /api/explain", claudeOnly(s.handleExplain))
+	mux.HandleFunc("GET /api/speech", claudeOnly(s.handleSpeech))
 	mux.HandleFunc("GET /api/voice", s.handleVoice)
 	mux.HandleFunc("GET /api/voice/info", s.handleVoiceInfo)
 	mux.HandleFunc("GET /api/say", s.handleSay)
@@ -458,18 +460,28 @@ func scanLive(keep func(string) bool) ([]liveSession, map[string]bool, error) {
 		_, ls.Icon, _ = repoIcon(l.Cwd)
 		ls.Project = projectName(l.Cwd)
 		_, _, ls.Repo = gitRoot(l.Cwd)
-		if isCodex(l.Name) {
-			ls.State, ls.SessionID = "running", ""
-			out = append(out, ls)
-			continue
-		}
 		if t, ok := transcripts.byPath(st.Transcript); ok {
 			ls.Title, ls.Prompt, ls.Updated = t.Title, t.Prompt, t.Modified
 			ls.Replies = followTranscript(st.Transcript)
 			// stopped from the terminal: no hook says so, only the transcript
-			if at, last := lastInterrupt(st.Transcript); last && at > st.At && (ls.State == "working" || ls.State == "waiting") {
+			if at, last := lastInterrupt(st.Transcript); !isCodex(l.Name) && last && at > st.At && (ls.State == "working" || ls.State == "waiting") {
 				markInterrupted(l.Name)
 				st.State, ls.State = "idle", "idle"
+			}
+		}
+		if isCodex(l.Name) {
+			ls.State = cmp.Or(st.State, "running")
+			if st.SessionID != "" {
+				ids[st.SessionID] = true
+			}
+			out = append(out, ls)
+			continue
+		}
+		if isQwen(l.Name) && ls.State != "running" { // no hook says that a prompt was answered in its terminal, or that the next one came up
+			if qwenMenu(l.Name) {
+				ls.State = "waiting"
+			} else if ls.State == "waiting" && paneActivity(l.Name) != "" {
+				ls.State = "working"
 			}
 		}
 		if ls.State == "idle" {
@@ -481,7 +493,7 @@ func scanLive(keep func(string) bool) ([]liveSession, map[string]bool, error) {
 		}
 		if title, ok := pendingRename(l.Name); ok {
 			ls.Title, ls.Renaming = title, true
-			if st.State == "idle" { // e.g. Claude went idle after tether interrupted it, which fires no hook
+			if st.State == "idle" && ls.State != "waiting" { // e.g. Claude went idle after tether interrupted it, which fires no hook
 				go flushRename(l.Name)
 			}
 		}
@@ -546,7 +558,8 @@ func (s *server) handleDirs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_, codexErr := codexPath()
-	writeJSON(w, map[string]any{"root": s.newRoot, "recent": recent, "repos": repos, "icons": icons, "claude": len(s.claude) > 0, "codex": codexErr == nil})
+	_, qwenErr := qwenPath()
+	writeJSON(w, map[string]any{"root": s.newRoot, "recent": recent, "repos": repos, "icons": icons, "claude": len(s.claude) > 0, "codex": codexErr == nil, "qwen": qwenErr == nil})
 }
 
 // handleIcon serves the icon of the git repo holding dir (see repoIcon). The file is checked again
@@ -653,6 +666,7 @@ func (s *server) handleNew(w http.ResponseWriter, r *http.Request) {
 		Dir    string `json:"dir"`
 		Agent  string `json:"agent"`
 		Resume bool   `json:"resume"` // open Codex's picker
+		Qwen   bool   `json:"qwen"`   // older Qwen clients
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -661,6 +675,9 @@ func (s *server) handleNew(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpError(w, err, http.StatusBadRequest)
 		return
+	}
+	if req.Agent == "" && req.Qwen {
+		req.Agent = "qwen"
 	}
 	switch req.Agent {
 	case "", "claude":
@@ -673,15 +690,27 @@ func (s *server) handleNew(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.start(w, "claude", dir, slices.Clone(s.claude))
+	case "qwen":
+		argv, err := s.qwenArgv()
+		if err != nil {
+			httpError(w, err, http.StatusBadRequest)
+			return
+		}
+		s.start(w, "qwen", dir, argv)
 	case "codex":
 		bin, err := codexPath()
 		if err != nil {
 			httpError(w, err, http.StatusBadRequest)
 			return
 		}
-		argv := []string{bin}
+		var args []string
 		if req.Resume {
-			argv = append(argv, "resume")
+			args = []string{"resume"}
+		}
+		argv, err := codexPaneArgv(bin, args...)
+		if err != nil {
+			httpError(w, err, http.StatusInternalServerError)
+			return
 		}
 		s.start(w, "codex", dir, argv)
 	default:
@@ -717,6 +746,28 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 	dir, err := checkDir(t.Cwd, home)
 	if err != nil {
 		httpError(w, err, http.StatusBadRequest)
+		return
+	}
+	if t.Codex {
+		bin, err := codexPath()
+		if err == nil {
+			var argv []string
+			argv, err = codexPaneArgv(bin, "resume", t.ID)
+			if err == nil {
+				s.start(w, "codex", dir, argv)
+				return
+			}
+		}
+		httpError(w, err, http.StatusBadRequest)
+		return
+	}
+	if t.Qwen {
+		var argv []string
+		if argv, err = s.qwenArgv("--resume", t.ID); err != nil {
+			httpError(w, err, http.StatusBadRequest)
+			return
+		}
+		s.start(w, "qwen", dir, argv)
 		return
 	}
 	if len(s.claude) == 0 {
@@ -788,8 +839,8 @@ func (s *server) liveSessionNamed(name string) (liveSession, bool) {
 	return liveSession{}, false
 }
 
-// claudeSessionNamed is for routes that interpret Claude's state, transcripts or terminal.
-func (s *server) claudeSessionNamed(name string) (liveSession, bool) {
+// hookSessionNamed is for routes that use Claude or Qwen hooks or interpret their terminals.
+func (s *server) hookSessionNamed(name string) (liveSession, bool) {
 	if isCodex(name) {
 		return liveSession{}, false
 	}
@@ -801,7 +852,7 @@ func (s *server) claudeSessionNamed(name string) (liveSession, bool) {
 // switching the session to a new transcript.
 func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
-	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.liveSessionNamed(r.URL.Query().Get("name"))
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
@@ -823,6 +874,15 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	path, ok := sessionTranscript(l.Name)
 	if !ok {
 		resp := map[string]any{"events": []ChatEvent{}, "offset": -1, "transcript": "", "state": l.State, "model": s.modelInfo(l.Name)}
+		if isCodex(l.Name) {
+			resp["model"] = nil
+			resp["notice"] = "Open the terminal to sign in, trust the workspace, or select a saved Codex session."
+			writeJSON(w, resp)
+			return
+		}
+		if isQwen(l.Name) {
+			resp["model"] = nil
+		}
 		if !addLogin(resp, l.Name, "") { // a first run with no login shows Claude Code's sign-in
 			if p, ok := panePrompt(l.Name); ok { // before the first hook: Claude may be asking to trust the folder
 				resp["state"], resp["prompt"] = "waiting", p
@@ -862,10 +922,30 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		events = []ChatEvent{}
 	}
 	resp := map[string]any{"events": events, "start": start, "offset": next, "more": moreChat(path, offset, next), "transcript": l.SessionID, "state": l.State, "title": l.Title, "model": s.modelInfo(l.Name)}
+	if isCodex(l.Name) {
+		st := readStates()[l.Name]
+		resp["state"], resp["prompt"], resp["error"] = st.State, st.CodexPrompt, st.Error
+		resp["context"] = sessionContext(l.Name)
+		resp["model"] = nil
+		if st.State == "waiting" && st.CodexAsk == nil && st.CodexPrompt == nil {
+			resp["notice"] = "Codex is waiting for an answer in the terminal."
+		}
+		if g := gitStatus(l.Cwd); g != nil {
+			resp["git"] = g
+		}
+		writeJSON(w, resp)
+		return
+	}
 	if c := sessionContext(l.Name); c != nil {
 		resp["context"] = c
 	}
 	resp["usage"], resp["cache"] = sessionUsage(path)
+	if isQwen(l.Name) { // its model can't be switched from here, and it has no prompt cache to lose
+		resp["model"], resp["cache"], resp["context"] = nil, nil, qwenContext(path)
+		if e := readStates()[l.Name].Error; e != "" {
+			resp["error"] = e
+		}
+	}
 	if g := gitStatus(l.Cwd); g != nil {
 		resp["git"] = g
 	}
@@ -887,7 +967,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if p, ok := panePrompt(l.Name); ok && p.cancel {
 			// Claude Code's idle_prompt notification also fires while a question waits unanswered, so the
 			// menu on screen may be that question, which already has its own card
-			if _, asking := pendingAsk(path); asking {
+			if _, asking := sessionAsk(l.Name, path); asking {
 				resp["state"] = "waiting"
 				break
 			}
@@ -898,7 +978,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		// Not a question in the transcript: it already has its own card, and a second one read off the
 		// screen would answer Claude's menu behind that card's back.
 		if p, ok := panePrompt(l.Name); ok && p.cancel {
-			if _, asking := pendingAsk(path); asking {
+			if _, asking := sessionAsk(l.Name, path); asking {
 				resp["state"] = "waiting"
 				break
 			}
@@ -909,7 +989,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["activity"] = paneActivity(l.Name)
 	case "waiting":
-		if _, asking := pendingAsk(path); !asking {
+		if _, asking := sessionAsk(l.Name, path); !asking {
 			if p, ok := panePrompt(l.Name); ok {
 				p.Tool = promptTool(p, path, readStates()[l.Name].Tool)
 				p.Key = p.key()
@@ -985,6 +1065,9 @@ func readyForText(name string) error {
 			return errors.New("answer the folder trust prompt first")
 		}
 	}
+	if isQwen(name) && qwenMenu(name) {
+		return errQwenMenu
+	}
 	if p, ok := panePrompt(name); ok && p.Title == pluginPrompt { // it would swallow the message
 		sendKeys(name, []string{"Escape"})
 		waitCleared(2*time.Second, func() bool { p, ok := panePrompt(name); return !ok || p.Title != pluginPrompt })
@@ -1001,7 +1084,11 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if _, ok := s.claudeSessionNamed(req.Name); !ok {
+	if isCodex(req.Name) {
+		s.handleCodexAction(w, r, req.Name, codexAction{Kind: "send", Text: req.Text, Now: req.Now})
+		return
+	}
+	if _, ok := s.hookSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -1131,7 +1218,11 @@ func (s *server) handleRename(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errors.New("bad name"), http.StatusBadRequest)
 		return
 	}
-	if _, ok := s.claudeSessionNamed(req.Name); !ok {
+	if isCodex(req.Name) {
+		s.handleCodexAction(w, r, req.Name, codexAction{Kind: "rename", Text: title})
+		return
+	}
+	if _, ok := s.hookSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -1157,7 +1248,11 @@ func (s *server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if _, ok := s.claudeSessionNamed(req.Name); !ok {
+	if isCodex(req.Name) {
+		s.handleCodexAction(w, r, req.Name, codexAction{Kind: "answer", Key: req.ID, Answers: req.Answers})
+		return
+	}
+	if _, ok := s.hookSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -1171,7 +1266,7 @@ func (s *server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errors.New("that question is no longer waiting"), http.StatusConflict)
 		return
 	}
-	keys, err := answerKeys(ask.Questions, req.Answers)
+	keys, err := sessionAnswerKeys(req.Name, ask.Questions, req.Answers)
 	if err != nil {
 		httpError(w, err, http.StatusBadRequest)
 		return
@@ -1186,7 +1281,14 @@ func (s *server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 // answerAsk types the keys that answer the pending AskUserQuestion with this id, and checks it closed.
 func (s *server) answerAsk(name, path, id string, keys []string) error {
 	// the question is in the transcript a moment before its menu is on screen, and keys sent before that are lost
-	waitCleared(3*time.Second, func() bool { _, ok := panePrompt(name); return ok })
+	waitCleared(3*time.Second, func() bool {
+		_, shown := panePrompt(name)
+		_, asking := sessionAsk(name, path)
+		return shown && asking
+	})
+	if _, asking := sessionAsk(name, path); !asking {
+		return errQwenMenu
+	}
 	focusMenu(name)
 	if err := sendFirstKey(name, keys[0]); err != nil {
 		return err
@@ -1200,11 +1302,12 @@ func (s *server) answerAsk(name, path, id string, keys []string) error {
 	undo := markAnswered(name) // before the question closes, so no poll sees "waiting" with nothing to show
 	s.forgetLive()
 	// The keys only work if Claude's menu behaves as measured; check the question really closed.
-	if !waitCleared(6*time.Second, func() bool { p, ok := pendingAsk(path); return !ok || p.ID != id }) {
+	if !waitCleared(6*time.Second, func() bool { p, ok := sessionAsk(name, path); return !ok || p.ID != id }) {
 		undo()
 		s.forgetLive()
-		return errors.New("claude did not take the answer: open the terminal and answer there")
+		return errors.New(agentName(name) + " did not take the answer: open the terminal and answer there")
 	}
+	s.qwenNext(name, undo)
 	return nil
 }
 
@@ -1221,7 +1324,11 @@ func (s *server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if _, ok := s.claudeSessionNamed(req.Name); !ok {
+	if isCodex(req.Name) {
+		s.handleCodexAction(w, r, req.Name, codexAction{Kind: "prompt", Key: req.Key, N: req.N})
+		return
+	}
+	if _, ok := s.hookSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -1233,7 +1340,7 @@ func (s *server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	// every command asks the same question, so it also has to be about the same one
 	if path, ok := sessionTranscript(req.Name); ok && req.Key != "" && req.Key != p.key() {
 		if p.Tool = promptTool(p, path, readStates()[req.Name].Tool); req.Key != p.key() {
-			httpError(w, errors.New("Claude is asking about something else now"), http.StatusConflict)
+			httpError(w, errors.New(agentName(req.Name)+" is asking about something else now"), http.StatusConflict)
 			return
 		}
 	}
@@ -1262,17 +1369,21 @@ func (s *server) pickOption(name string, p Prompt, n int) error {
 	}
 	undo := markAnswered(name) // before the menu closes, so no poll sees "waiting" with nothing to show
 	s.forgetLive()
-	if !waitCleared(4*time.Second, func() bool { q, ok := panePrompt(name); return !ok || q.Question != p.Question }) {
+	if !waitCleared(4*time.Second, func() bool {
+		q, ok := panePrompt(name)
+		return !ok || q.Question != p.Question || q.qwen && q.key() != p.key()
+	}) {
 		undo()
 		s.forgetLive()
-		return errors.New("claude did not take the choice: open the terminal and answer there")
+		return errors.New(agentName(name) + " did not take the choice: open the terminal and answer there")
 	}
+	s.qwenNext(name, undo)
 	return nil
 }
 
 // handleImage serves an image from the session's current transcript.
 func (s *server) handleImage(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.hookSessionNamed(r.URL.Query().Get("name"))
 	if !ok {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
@@ -1295,7 +1406,7 @@ func (s *server) handleImage(w http.ResponseWriter, r *http.Request) {
 // handleImageFile serves a picture Claude put in a reply by its path. That can be anywhere, as
 // screenshots are often in a temporary folder, but only pictures are sent.
 func (s *server) handleImageFile(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.hookSessionNamed(r.URL.Query().Get("name"))
 	path := r.URL.Query().Get("path")
 	mediaType := imageFiles[strings.ToLower(filepath.Ext(path))]
 	if !ok || mediaType == "" {
@@ -1338,7 +1449,15 @@ func (s *server) handleKey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errors.New("unknown key"), http.StatusBadRequest)
 		return
 	}
-	l, ok := s.claudeSessionNamed(req.Name)
+	if isCodex(req.Name) {
+		if req.Key != "escape" && req.Key != "ctrl-c" {
+			httpError(w, errors.New("use the Codex terminal for that key"), http.StatusBadRequest)
+			return
+		}
+		s.handleCodexAction(w, r, req.Name, codexAction{Kind: "stop"})
+		return
+	}
+	l, ok := s.hookSessionNamed(req.Name)
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
@@ -1426,9 +1545,17 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				sig += fmt.Sprint(info.Size(), info.ModTime().UnixNano())
 			}
 		}
+		if isCodex(name) {
+			return sig + strconv.FormatInt(st.At, 10)
+		}
 		// what the screen says, not its spinner or seconds, which the page counts itself
 		out, _ := tmux("capture-pane", "-p", "-t", "="+name+":")
 		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		if isQwen(name) {
+			p, _ := qwenPrompt(lines)
+			words, _, _ := strings.Cut(qwenActivity(lines), " (")
+			return sig + p.Question + p.key() + words
+		}
 		for i := len(lines) - 1; i >= 0 && i >= len(lines)-20 && st.State != "idle"; i-- {
 			if m := activityRe.FindStringSubmatch(strings.TrimSpace(lines[i])); m != nil {
 				sig += m[1] + " (" // the time has come up
@@ -1445,7 +1572,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return sig
 	}
 	lastLive, lastChat, lastState := liveSig(), "", ""
-	watchChat := name != "" && !isCodex(name)
+	watchChat := name != ""
 	if watchChat {
 		lastChat = chatSig()
 		lastState = readStates()[name].State

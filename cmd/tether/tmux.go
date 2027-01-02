@@ -22,7 +22,7 @@ import (
 var tmuxConf []byte
 
 var (
-	nameRe   = regexp.MustCompile(`^(claude|codex)-[a-z0-9_-]{1,32}-[0-9]{1,9}$`)
+	nameRe   = regexp.MustCompile(`^(?:claude|qwen|codex)-[a-z0-9_-]{1,32}-[0-9]{1,9}$`)
 	slugBad  = regexp.MustCompile(`[^a-z0-9_-]+`)
 	errNoRun = errors.New("no server running")
 )
@@ -189,6 +189,13 @@ func newSessionNamed(name, dir string, argv []string) error {
 		}
 	} else {
 		args = append(args, "-e", todoTools+"="+cmp.Or(os.Getenv(todoTools), "1"))
+	}
+	if isQwen(name) {
+		defaults, err := writeQwenDefaults(name)
+		if err != nil {
+			return err
+		}
+		args = append(args, "-e", qwenDefaultsEnv+"="+defaults)
 	}
 	args = append(append(args, "--"), argv...)
 	if _, err := tmux(args...); err != nil {

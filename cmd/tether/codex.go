@@ -40,5 +40,13 @@ func cmdCodex(args []string) error {
 	if err != nil {
 		return err
 	}
-	return launchSession("codex", cwd, append([]string{bin}, args...), term.IsTerminal(int(os.Stdin.Fd())))
+	argv, err := codexPaneArgv(bin, args...)
+	if err != nil {
+		return err
+	}
+	return launchSession("codex", cwd, argv, term.IsTerminal(int(os.Stdin.Fd())))
+}
+
+func isCodexTranscript(path string) bool {
+	return filepath.Dir(path) == codexLogDir() && uuidRe.MatchString(strings.TrimSuffix(filepath.Base(path), ".jsonl"))
 }
