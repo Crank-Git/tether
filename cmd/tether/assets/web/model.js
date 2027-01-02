@@ -101,7 +101,9 @@ function renderModelChip(v, m) {
 	} else if (status === 'switching') chip.title = text = 'Switching…';
 	else {
 		busy = false;
-		text = shortName(m.name, m.id) || 'Model'; // until the status line first reports
+		const name = v.codex && !m.name ? m.id?.replace(/^gpt-(\d+(?:\.\d+)?)(?:-([a-z]+))?$/i, (_, version, variant) =>
+			'GPT-' + version + (variant ? ' ' + cap(variant) : '')) : m.name;
+		text = shortName(name, m.id) || 'Model'; // until the status line first reports
 	}
 	chip.hidden = false;
 	chip.classList.toggle('busy', busy);
@@ -113,7 +115,7 @@ function renderModelChip(v, m) {
 	const level = m.ultracode ? 'ultracode' : m.effort;
 	item.hidden = false;
 	const label = busy || !level ? text : `${text} · ${level}`;
-	setText(item.querySelector('.model-now'), v.codex && !m.id ? '' : label);
+	setText(item.querySelector('.model-now'), v.codex && !m.id && !m.name ? '' : label);
 	effort.hidden = busy || !level;
 	effort.title = 'Change effort';
 	setText(effort, level || '');
@@ -217,7 +219,7 @@ const codexModelSheet = $('codex-model-dialog');
 
 async function openCodexModel(v, prefill, part) {
 	const current = chipChat(v.name).m || {}, threadId = v.chat?.transcript;
-	const legacy = !current.id;
+	const legacy = current.legacy;
 	const model = $('codex-model'), effort = $('codex-effort'), row = $('codex-effort-row');
 	const apply = $('codex-model-apply'), err = $('codex-model-err');
 	model.hidden = row.hidden = apply.hidden = true;
@@ -236,7 +238,7 @@ async function openCodexModel(v, prefill, part) {
 	if (!codexModelSheet.open || view !== v) return;
 
 	const items = models.map((m) => ({ value: m.model, label: m.displayName || m.model }));
-	const active = models.find((m) => m.model === current.id || m.current);
+	const active = models.find((m) => m.model === current.id || m.model === current.name || m.current);
 	const initialEffort = current.effort || active?.defaultReasoningEffort || '';
 	let choice = models.find((m) => m.model === prefill?.model) || active;
 	let loading = false;

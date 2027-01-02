@@ -157,7 +157,7 @@ function openPermModes() {
 				await api('/api/mode', body);
 				if (view === v) {
 					if (v.codex) {
-						if (!v.perm || !chipChat(v.name).m?.id) permMode(v, mode);
+						if (!v.perm || chipChat(v.name).m?.legacy) permMode(v, mode);
 						pollChat(v, true);
 					}
 					else permMode(v, mode);

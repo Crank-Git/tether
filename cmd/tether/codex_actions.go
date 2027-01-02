@@ -360,6 +360,9 @@ func (s *server) handleCodexAction(w http.ResponseWriter, r *http.Request, name 
 			reply, err = legacyCodexModels(name, action.Model)
 		} else {
 			err = legacyCodexUpdate(name, action)
+			if err == nil {
+				legacyCodexSettings(name, action.ThreadID, &action)
+			}
 		}
 		if err != nil {
 			httpError(w, err, http.StatusConflict)
