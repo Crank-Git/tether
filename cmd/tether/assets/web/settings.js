@@ -547,10 +547,10 @@ async function checkSetup() {
 		return r;
 	};
 	const h = data.hooks;
-	const hooks = row('Claude Code hooks', h.error || 'Without them tether can\'t show chats or what each session is doing');
-	box.replaceChildren(...[!data.tmux.ok && row('tmux', data.tmux.text), !data.claude.ok && row('Claude Code', data.claude.text), !h.ok && hooks].filter(Boolean));
+	const hooks = h && row('Claude Code hooks', h.error || 'Without them tether can\'t show chats or what each session is doing');
+	box.replaceChildren(...[!data.tmux.ok && row('tmux', data.tmux.text), data.claude && !data.claude.ok && row('Claude Code', data.claude.text), h && !h.ok && hooks].filter(Boolean));
 	box.hidden = !box.children.length;
-	if (h.ok || h.error) return;
+	if (!h || h.ok || h.error) return;
 	const add = el('button', 'btn primary', 'Add hooks');
 	hooks.lastChild.replaceWith(add);
 	add.onclick = () => {

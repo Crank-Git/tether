@@ -441,7 +441,7 @@ var (
 
 // handleCommands serves GET /api/commands?name=<session>: the slash commands that chat can use.
 func (s *server) handleCommands(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.liveSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return

@@ -50,6 +50,7 @@
 		<a href="#commands">Commands</a>
 		<p>Using it</p>
 		<a href="#sessions">Sessions</a>
+		<a href="#codex">Codex</a>
 		<a href="#chat">Chat</a>
 		<a href="#model">Model and effort</a>
 		<a href="#prompts">Prompts and questions</a>
@@ -180,6 +181,12 @@ launchctl load -w ~/Library/LaunchAgents/tether.plist</code></pre>
 			<li><b>Keyboard:</b> outside a text box, N on the home screen starts a new session, 1-9 in the chat pick that option on an open prompt card (not the folder trust card), Esc stops Claude while it's working (from the message box too), Shift-Delete (Shift-delete on a Mac) asks to end the open session, and H goes back home. These and the arrow keys can be <a href="#hotkeys">changed</a>. On a desktop the message box has the cursor when a session opens: Tab leaves it so these keys work, and Enter goes back in. On the home screen, Up/Down or Tab pick a session, Enter opens it, and typing goes into the search box. In the new session sheet, Up/Down or Tab move through the folders, Right opens one, Left or Backspace go back up, and Enter starts there.</li>
 			<li><b>Repo logos:</b> a repo with a <code>logo</code>, <code>icon-512</code> (any size), <code>icon</code>, <code>app-icon</code>, <code>apple-touch-icon</code> or <code>favicon</code> (png, svg, jpg or webp) shows it instead of a letter avatar. It can be in the root or a usual folder like <code>static</code>, <code>assets</code>, <code>docs</code> or <code>.github</code>, there or one level down (<code>app/static</code>). Square images are picked over wide banners.</li>
 		</ul>
+
+		<h2 id="codex">Codex</h2>
+		<p>Install the <a href="https://developers.openai.com/codex/cli/">Codex CLI</a> on the Tether host and sign in there with <code>codex login</code>. The <b>New session</b> picker offers <b>Codex</b> when the Tether server finds <code>codex</code> on its PATH. Set <code>TETHER_CODEX</code> in the server's environment to use a specific executable.</p>
+		<p>Choose a project and start <b>Codex</b> or <b>Codex resume picker</b>. From a local terminal, <code>tether codex</code> and <code>tether codex resume</code> do the same. You can pass interactive Codex arguments after <code>tether codex</code>. Reopen a live session from Tether's home screen or with <code>tether attach &lt;name&gt;</code>.</p>
+		<p>Type prompts, use slash commands and answer approvals in Codex's terminal. On a phone, the keyboard button opens the terminal keyboard. Codex uses its own settings and approvals. Tether's chat view, recent transcript list, chat notifications and car mode are available for Claude Code sessions.</p>
+		<p>For a Codex-only setup, build or download the Tether binary and run <code>tether serve -root "$PWD"</code> from the directory that should contain your projects. See <a href="#commands">server options</a> for more. The <code>tether install</code> command sets up the Claude Code hooks and service.</p>
 
 		<h2 id="chat">Chat</h2>
 		<p>The chat view is read from the session's transcript, so opening it never resizes the session in your terminal. The header shows the project and, in a git repo, its branch like a shell prompt: <code>main ✱ ↑2</code> means uncommitted changes and 2 commits to push. The browser tab is titled <code>project: session title</code>.</p>

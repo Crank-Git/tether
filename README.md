@@ -79,6 +79,12 @@ Binaries are on the [releases page](https://github.com/acidvegas/tether/releases
 
 Everything else *(car mode voices, phone alerts, commands, security, [troubleshooting](https://tether.acid.vegas/docs.html#trouble))* is in the [docs](https://tether.acid.vegas/docs.html).
 
+## Codex
+
+Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the Tether host and sign in with `codex login`. Choose **Codex** in **New session**, or run `tether codex` from a project directory. The session opens in Tether’s terminal, where you can type prompts and answer Codex’s approval requests. To resume, choose **Codex resume picker**, or run `tether codex resume`.
+
+This integration uses Codex’s terminal interface. Tether’s chat cards, transcript search, and car mode are available for Claude Code sessions. For a Codex-only setup, run `tether serve -root "$PWD"` from the directory that should contain your projects. See the [Codex setup notes](https://tether.acid.vegas/docs.html#codex).
+
 ## Keyboard shortcuts
 
 Outside a text box, Esc stops Claude and Shift+Delete asks to end the session *(Shift+delete on a Mac keyboard)*. N starts a new session from the home screen, H goes back to it, 1-9 pick an option on a prompt card, and the arrow keys switch sessions. The message box has the cursor when a session opens: Tab leaves it and Enter goes back in. On the home screen, Up/Down pick a session and Enter opens it. You can [change any of them](https://tether.acid.vegas/docs.html#hotkeys).

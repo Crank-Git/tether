@@ -4,6 +4,8 @@
 
 'use strict';
 
+const isCodex = (name) => name.startsWith("codex-");
+
 const $ = (id) => document.getElementById(id);
 const enc = new TextEncoder();
 

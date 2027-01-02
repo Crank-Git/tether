@@ -206,7 +206,7 @@ const picturesHint = "This session is shown in tether, a chat page that draws pi
 // fails, so it cannot block Claude; outside a tether session it does nothing.
 func cmdHook() {
 	name := os.Getenv("TETHER_SESSION")
-	if !validName(name) {
+	if !validName(name) || isCodex(name) {
 		return
 	}
 	var in struct {

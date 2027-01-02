@@ -75,7 +75,7 @@ function renderLive() {
 		avatar(c.avatar, s.name, dirName(s.cwd), iconURL(s.cwd, s.icon));
 		setText(c.title, s.title || s.prompt || dirName(s.cwd));
 		setText(c.time, ago(lastTouch(s)));
-		setText(c.sub, s.project || tilde(s.cwd));
+		setText(c.sub, (isCodex(s.name) ? 'Codex · ' : '') + (s.project || tilde(s.cwd)));
 		c.sub.title = tilde(s.cwd);
 		const n = unreadCount(s);
 		setText(c.unread, n > 99 ? '99+' : String(n));
@@ -442,7 +442,7 @@ function watchEvents() {
 
 // New session sheet. Paths are relative to the root (~/dev), which is never typed or shown: recent
 // folders and a folder browser, or search over every repo when something is typed. Tapping a row
-// selects it; Start launches Claude there. Opening a folder selects it too.
+// selects it; Start launches the selected agent there. Opening a folder selects it too.
 const pick = { root: '', recent: [], repos: [], icons: {}, at: '', entries: [], sel: null, rows: [], opens: new Set(), recentN: 0, idx: -1 };
 const baseName = (rel) => rel.split('/').pop() || 'home';
 const parentOf = (rel) => rel.split('/').slice(0, -1).join('/');
@@ -450,9 +450,28 @@ const parentOf = (rel) => rel.split('/').slice(0, -1).join('/');
 async function loadDirs() {
 	try {
 		Object.assign(pick, await api('/api/dirs'));
+		renderAgentPicker();
 		renderPick();
 	} catch { /* the browser still works */ }
 }
+
+const newAgent = $('new-agent');
+
+function renderAgentPicker(reset = false) {
+	const wasHidden = newAgent.parentElement.hidden;
+	const codex = pick.codex && !pendingShare;
+	newAgent.options[0].disabled = pick.claude === false;
+	newAgent.options[1].disabled = !codex;
+	newAgent.options[2].disabled = !codex;
+	newAgent.parentElement.hidden = !codex;
+	if (reset || wasHidden || newAgent.selectedOptions[0]?.disabled) {
+		newAgent.value = codex && (pick.claude === false || localStorage.getItem('tether.agent') === 'codex') ? 'codex' : 'claude';
+	}
+}
+
+newAgent.onchange = () => {
+	localStorage.setItem('tether.agent', newAgent.value === 'claude' ? 'claude' : 'codex');
+};
 
 async function browse(rel) {
 	try {
@@ -536,7 +555,7 @@ function renderPick() {
 	}
 	list.replaceChildren(...rows);
 	list.querySelector('.pick-row.on')?.scrollIntoView({ block: 'nearest' });
-	$('new-start').disabled = pick.sel === null;
+	$('new-start').disabled = pick.sel === null || newAgent.selectedOptions[0]?.disabled;
 }
 $('new-search').oninput = () => { pick.sel = null; renderPick(); }; // a new search drops the old highlight, so Enter can't start somewhere off the list
 
@@ -579,6 +598,7 @@ async function resume(id, btn) {
 
 $('new-btn').onclick = () => {
 	$('new-search').value = '';
+	renderAgentPicker(true);
 	loadDirs();
 	browse('');
 	$('new-dialog').showModal();
@@ -588,7 +608,7 @@ $('new-btn').onclick = () => {
 // Rename runs Claude's own /rename, which saves the name in the transcript. While Claude is working the
 // server queues it and sends it when the turn ends; the new name shows right away.
 $('view-name').onclick = () => {
-	if (!view) return;
+	if (!view || view.codex) return;
 	$('rename-input').value = $('view-name').textContent;
 	$('rename-dialog').showModal();
 	$('rename-input').select();
@@ -649,7 +669,11 @@ $('new-form').onsubmit = async (e) => {
 	const btn = e.submitter;
 	if (btn) btn.disabled = true;
 	try {
-		const { name } = await api('/api/new', { dir: pick.sel ? `${pick.root}/${pick.sel}` : pick.root });
+		const { name } = await api('/api/new', {
+			dir: pick.sel ? `${pick.root}/${pick.sel}` : pick.root,
+			agent: newAgent.value === 'claude' ? 'claude' : 'codex',
+			resume: newAgent.value === 'resume',
+		});
 		startedShared(name);
 		$('new-dialog').close();
 		go(name);
@@ -709,7 +733,7 @@ $('recent-filter').onkeydown = async (e) => {
 
 function confirmKill(name) {
 	const dlg = $('confirm');
-	$('confirm-text').textContent = `This stops Claude in ${name}.`;
+	$('confirm-text').textContent = `This stops ${isCodex(name) ? 'Codex' : 'Claude'} in ${name}.`;
 	dlg.returnValue = '';
 	dlg.onclose = async () => {
 		document.activeElement?.blur(); // the dialog hands focus back to the button, which then stays lit

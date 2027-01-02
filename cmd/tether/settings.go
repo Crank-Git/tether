@@ -526,6 +526,11 @@ func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	var tm check
 	tm.OK, tm.Text = tmuxCheck(ctx)
 
+	if len(s.claude) == 0 {
+		writeJSON(w, map[string]any{"tmux": tm})
+		return
+	}
+
 	cl := check{Text: "Couldn't check the sign-in"}
 	cmd := exec.CommandContext(ctx, s.claude[0], "auth", "status")
 	cmd.Env = cleanEnv()

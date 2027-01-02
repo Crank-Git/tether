@@ -230,7 +230,7 @@ func (s *server) handleClaudeLogin(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if _, ok := s.liveSessionNamed(req.Name); !ok {
+	if _, ok := s.claudeSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -259,7 +259,7 @@ func (s *server) handleClaudeLoginCode(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if _, ok := s.liveSessionNamed(req.Name); !ok {
+	if _, ok := s.claudeSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}

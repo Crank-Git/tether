@@ -318,7 +318,7 @@ var errStale = errors.New("that prompt is no longer waiting")
 
 // answerReply answers the prompt a checked reply names, if that prompt is still the one waiting.
 func (s *server) answerReply(r reply) (string, error) {
-	if _, ok := s.liveSessionNamed(r.name); !ok {
+	if _, ok := s.claudeSessionNamed(r.name); !ok {
 		return "", errors.New("the session is gone")
 	}
 	path, ok := sessionTranscript(r.name)

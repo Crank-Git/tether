@@ -249,6 +249,13 @@
 <dialog id="new-dialog" class="dialog new-dialog">
 	<form id="new-form" autocomplete="off">
 		<p class="dialog-title">New session</p>
+		<label class="new-agent" hidden>Agent
+			<select id="new-agent">
+				<option value="claude">Claude Code</option>
+				<option value="codex">Codex</option>
+				<option value="resume">Codex resume picker</option>
+			</select>
+		</label>
 		<input id="new-search" type="search" placeholder="Search projects" spellcheck="false" autocapitalize="off" autocorrect="off" enterkeyhint="search">
 		<div id="new-list" class="pick-list"></div>
 		<div class="dialog-actions">

@@ -85,7 +85,7 @@ function openShare(params) {
 		chatNext();
 		go(name);
 	};
-	const rows = liveOrder().map((s) => {
+	const rows = liveOrder().filter((s) => !isCodex(s.name)).map((s) => {
 		const b = el('button', 'share-row');
 		b.type = 'button';
 		b.append(el('span', 'share-name', s.title || s.prompt || dirName(s.cwd)), el('span', 'share-state', STATE_LABEL[s.state] || s.state));
@@ -95,6 +95,7 @@ function openShare(params) {
 	$('share-preview').value = text;
 	$('share-cut').hidden = !shareCut(parts);
 	$('share-none').hidden = rows.length > 0;
+	$('share-new').hidden = pick.claude === false;
 	$('share-list').replaceChildren(...rows);
 	$('share-new').onclick = () => {
 		pendingShare = text;

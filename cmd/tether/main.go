@@ -1,4 +1,4 @@
-// tether - run Claude Code sessions in tmux and watch them from a browser
+// tether - run coding agents in tmux and watch them from a browser
 package main
 
 import (
@@ -26,6 +26,7 @@ const usage = `usage: tether <command> [args]
   uninstall [-yes]         take those out again
   run [--] [claude args]   start claude in a new tmux session and attach
   claude [claude args]     what typing claude runs: "run", or Claude Code itself for commands like claude update
+  codex [--] [codex args]   start Codex in a new tmux session and attach
   ls                       list live sessions
   attach <name>            attach to a live session
   kill <name>              end a live session
@@ -58,6 +59,8 @@ func main() {
 		err = cmdRun(os.Args[2:])
 	case "claude":
 		err = cmdClaude(os.Args[2:])
+	case "codex":
+		err = cmdCodex(os.Args[2:])
 	case "ls":
 		err = cmdLs()
 	case "attach":
@@ -115,7 +118,11 @@ func cmdRun(args []string) error {
 		return execAttach(live)
 	}
 
-	name, err := newSession(cwd, claudeArgv(claude, args...))
+	return launchSession("claude", cwd, claudeArgv(claude, args...), tty)
+}
+
+func launchSession(agent, cwd string, argv []string, tty bool) error {
+	name, err := newSession(agent, cwd, argv)
 	if err != nil {
 		return err
 	}
@@ -145,7 +152,7 @@ func liveResumeTarget(cwd string, args []string, tty bool) string {
 	}
 	if id != "" {
 		for _, s := range live {
-			if states[s.Name].SessionID == id {
+			if !isCodex(s.Name) && states[s.Name].SessionID == id {
 				return s.Name
 			}
 		}
@@ -156,7 +163,7 @@ func liveResumeTarget(cwd string, args []string, tty bool) string {
 	}
 	var here []Session
 	for _, s := range live {
-		if s.Cwd == cwd {
+		if s.Cwd == cwd && !isCodex(s.Name) {
 			here = append(here, s)
 		}
 	}
@@ -307,7 +314,7 @@ func cleanEnv() []string {
 		switch {
 		case k == "TMUX", k == "TMUX_PANE", k == "TERM", strings.HasPrefix(k, "TERM_PROGRAM"),
 			k == "GPG_TTY", k == "CLAUDECODE", strings.HasPrefix(k, "CLAUDE_") && k != "CLAUDE_CONFIG_DIR", k == "AI_AGENT", // the config dir is yours, and tether reads the chats there
-			k == "TETHER_SESSION":
+			k == "TETHER_SESSION", k == "CODEX_THREAD_ID":
 			continue
 		}
 		env = append(env, kv)

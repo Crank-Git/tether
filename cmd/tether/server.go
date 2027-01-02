@@ -81,13 +81,15 @@ type server struct {
 
 	rewinds sync.Map // session name: a rewind its transcript doesn't show yet, see rewind.go
 
-	startFn func(dir string, argv []string) (string, error) // starts a session; nil means newSession, tests swap it
+	startFn func(agent, dir string, argv []string) (string, error) // nil means newSession
 }
 
 func serve(listen string, skipPermissions, insecure bool, newRoot string) error {
 	claude, err := claudePath()
 	if err != nil {
-		return err
+		if _, codexErr := codexPath(); codexErr != nil {
+			return fmt.Errorf("install Claude Code or Codex: %w", errors.Join(err, codexErr))
+		}
 	}
 	if home, _ := os.UserHomeDir(); newRoot == "~" || strings.HasPrefix(newRoot, "~/") {
 		newRoot = home + newRoot[1:]
@@ -98,9 +100,12 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	hostname, _ := os.Hostname()
 	root, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	argv := claudeArgv(claude)
-	if skipPermissions {
-		argv = append(argv, "--dangerously-skip-permissions")
+	var argv []string
+	if claude != "" {
+		argv = claudeArgv(claude)
+		if skipPermissions {
+			argv = append(argv, "--dangerously-skip-permissions")
+		}
 	}
 	go checkUpdates(root)
 	movePIN()
@@ -112,7 +117,9 @@ func serve(listen string, skipPermissions, insecure bool, newRoot string) error 
 	var again atomic.Bool
 	s := &server{bin: bin, restart: func() { again.Store(true); stop() }, exposed: exposed, claude: argv, newRoot: filepath.Clean(newRoot), hostname: strings.ToLower(hostname), root: root, unix: strings.HasPrefix(listen, "unix:")}
 	go s.watchReplies(root)
-	go watchLogin(root)
+	if len(argv) != 0 {
+		go watchLogin(root)
+	}
 	s.sw = newSwitcher(s)
 	s.sw.recover()
 	go s.sw.run(root)
@@ -451,6 +458,11 @@ func scanLive(keep func(string) bool) ([]liveSession, map[string]bool, error) {
 		_, ls.Icon, _ = repoIcon(l.Cwd)
 		ls.Project = projectName(l.Cwd)
 		_, _, ls.Repo = gitRoot(l.Cwd)
+		if isCodex(l.Name) {
+			ls.State, ls.SessionID = "running", ""
+			out = append(out, ls)
+			continue
+		}
 		if t, ok := transcripts.byPath(st.Transcript); ok {
 			ls.Title, ls.Prompt, ls.Updated = t.Title, t.Prompt, t.Modified
 			ls.Replies = followTranscript(st.Transcript)
@@ -533,7 +545,8 @@ func (s *server) handleDirs(w http.ResponseWriter, r *http.Request) {
 			icons[rel] = v
 		}
 	}
-	writeJSON(w, map[string]any{"root": s.newRoot, "recent": recent, "repos": repos, "icons": icons})
+	_, codexErr := codexPath()
+	writeJSON(w, map[string]any{"root": s.newRoot, "recent": recent, "repos": repos, "icons": icons, "claude": len(s.claude) > 0, "codex": codexErr == nil})
 }
 
 // handleIcon serves the icon of the git repo holding dir (see repoIcon). The file is checked again
@@ -637,7 +650,9 @@ func (s *server) handleLs(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleNew(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Dir string `json:"dir"`
+		Dir    string `json:"dir"`
+		Agent  string `json:"agent"`
+		Resume bool   `json:"resume"` // open Codex's picker
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -647,7 +662,31 @@ func (s *server) handleNew(w http.ResponseWriter, r *http.Request) {
 		httpError(w, err, http.StatusBadRequest)
 		return
 	}
-	s.start(w, dir, slices.Clone(s.claude))
+	switch req.Agent {
+	case "", "claude":
+		if req.Resume {
+			httpError(w, errors.New("use the recent session list to resume Claude Code"), http.StatusBadRequest)
+			return
+		}
+		if len(s.claude) == 0 {
+			httpError(w, errors.New("Claude Code is not installed"), http.StatusBadRequest)
+			return
+		}
+		s.start(w, "claude", dir, slices.Clone(s.claude))
+	case "codex":
+		bin, err := codexPath()
+		if err != nil {
+			httpError(w, err, http.StatusBadRequest)
+			return
+		}
+		argv := []string{bin}
+		if req.Resume {
+			argv = append(argv, "resume")
+		}
+		s.start(w, "codex", dir, argv)
+	default:
+		httpError(w, errors.New("unknown session agent"), http.StatusBadRequest)
+	}
 }
 
 func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
@@ -680,20 +719,24 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 		httpError(w, err, http.StatusBadRequest)
 		return
 	}
+	if len(s.claude) == 0 {
+		httpError(w, errors.New("Claude Code is not installed"), http.StatusBadRequest)
+		return
+	}
 	argv := append(slices.Clone(s.claude), "--resume", t.ID)
 	if c, ok := loadChoice(t.ID); ok {
 		argv = append(argv, choiceFlags(c)...)
 	}
-	s.start(w, dir, argv)
+	s.start(w, "claude", dir, argv)
 }
 
 // start launches a session and answers with its name; ok says whether it started.
-func (s *server) start(w http.ResponseWriter, dir string, argv []string) (name string, ok bool) {
+func (s *server) start(w http.ResponseWriter, agent, dir string, argv []string) (name string, ok bool) {
 	spawn := newSession
 	if s.startFn != nil {
 		spawn = s.startFn
 	}
-	name, err := spawn(dir, argv)
+	name, err := spawn(agent, dir, argv)
 	if err != nil {
 		httpError(w, err, http.StatusInternalServerError)
 		return "", false
@@ -745,12 +788,20 @@ func (s *server) liveSessionNamed(name string) (liveSession, bool) {
 	return liveSession{}, false
 }
 
+// claudeSessionNamed is for routes that interpret Claude's state, transcripts or terminal.
+func (s *server) claudeSessionNamed(name string) (liveSession, bool) {
+	if isCodex(name) {
+		return liveSession{}, false
+	}
+	return s.liveSessionNamed(name)
+}
+
 // handleChat returns chat events from a session's transcript, from offset onward (or the recent
 // tail when offset is missing). The transcript id lets the client notice /clear or a resume
 // switching the session to a new transcript.
 func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
-	l, ok := s.liveSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
@@ -950,7 +1001,7 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if _, ok := s.liveSessionNamed(req.Name); !ok {
+	if _, ok := s.claudeSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -1080,7 +1131,7 @@ func (s *server) handleRename(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errors.New("bad name"), http.StatusBadRequest)
 		return
 	}
-	if _, ok := s.liveSessionNamed(req.Name); !ok {
+	if _, ok := s.claudeSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -1106,7 +1157,7 @@ func (s *server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if _, ok := s.liveSessionNamed(req.Name); !ok {
+	if _, ok := s.claudeSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -1170,7 +1221,7 @@ func (s *server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if _, ok := s.liveSessionNamed(req.Name); !ok {
+	if _, ok := s.claudeSessionNamed(req.Name); !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
@@ -1221,7 +1272,7 @@ func (s *server) pickOption(name string, p Prompt, n int) error {
 
 // handleImage serves an image from the session's current transcript.
 func (s *server) handleImage(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.liveSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
 	if !ok {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
@@ -1244,7 +1295,7 @@ func (s *server) handleImage(w http.ResponseWriter, r *http.Request) {
 // handleImageFile serves a picture Claude put in a reply by its path. That can be anywhere, as
 // screenshots are often in a temporary folder, but only pictures are sent.
 func (s *server) handleImageFile(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.liveSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
 	path := r.URL.Query().Get("path")
 	mediaType := imageFiles[strings.ToLower(filepath.Ext(path))]
 	if !ok || mediaType == "" {
@@ -1287,7 +1338,7 @@ func (s *server) handleKey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errors.New("unknown key"), http.StatusBadRequest)
 		return
 	}
-	l, ok := s.liveSessionNamed(req.Name)
+	l, ok := s.claudeSessionNamed(req.Name)
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
@@ -1394,7 +1445,8 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return sig
 	}
 	lastLive, lastChat, lastState := liveSig(), "", ""
-	if name != "" {
+	watchChat := name != "" && !isCodex(name)
+	if watchChat {
 		lastChat = chatSig()
 		lastState = readStates()[name].State
 	}
@@ -1425,7 +1477,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			if name != "" {
+			if watchChat {
 				if st := readStates()[name].State; st != lastState { // a turn ended: car mode's speech gets a head start
 					if st == "idle" && lastState == "working" && s.carRecently(name) {
 						go s.prepareSpeech(name)

@@ -468,6 +468,7 @@ button.set-row { appearance: none; border: 0; background: none; text-align: left
 .view-title { flex: 1; min-width: 0; display: flex; flex-direction: column; margin-left: 4px; }
 /* the title is the rename button; the padding makes it easier to tap without moving it */
 .view-name { align-self: flex-start; max-width: 100%; margin: -8px 0 0; padding: 8px 0 0; font: 600 16px/1.35 var(--ui); color: var(--text); text-align: left; background: none; border: none; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.view-name:disabled { cursor: default; }
 .view-name.renaming { font-style: italic; opacity: .7; }
 .view-sub { display: flex; gap: 6px; min-width: 0; font-size: 12.5px; white-space: nowrap; }
 .view-proj, .view-git { flex: none; color: var(--text-2); }
@@ -495,6 +496,7 @@ button.set-row { appearance: none; border: 0; background: none; text-align: left
 }
 .menu[hidden] { display: none; }
 .menu button { font: 500 15px/1 var(--ui); color: var(--text); background: none; border: none; text-align: left; padding: 12px; border-radius: 9px; cursor: pointer; }
+.menu button[hidden], .view.codex #compose-attach { display: none; }
 .menu button:active { background: var(--surface); }
 .menu button.danger { color: var(--danger); }
 .menu button:disabled { opacity: 0.4; }
@@ -504,7 +506,7 @@ button.set-row { appearance: none; border: 0; background: none; text-align: left
 .view[data-mode="chat"] .term-wrap, .view[data-mode="chat"] .keybar { display: none; }
 /* a real keyboard and mouse: the on-screen key bar isn't needed */
 @media (hover: hover) and (pointer: fine) { .view .keybar, .view[data-mode="term"] .compose { display: none; } }
-.view[data-mode="term"] .chat { display: none; }
+.view[data-mode="term"] .chat, .view.codex .compose { display: none; }
 .files { display: none; }
 .view[data-mode="files"] :is(.chat, .term-wrap, .keybar, .compose, .cache-hint) { display: none; }
 .view[data-mode="files"] .files { display: flex; }
@@ -1044,6 +1046,8 @@ pre.has-copy { position: relative; padding-top: 30px; }
 /* new session sheet */
 .new-dialog { width: min(92vw, 440px); }
 .new-dialog .dialog-title { margin-bottom: 12px; }
+.new-agent:not([hidden]) { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font: 500 14px var(--ui); }
+.new-agent select { flex: 1; padding: 8px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 .pick-list { margin: 8px -20px 0; height: min(52dvh, 440px); overflow-y: auto; }
 .pick-sec { font-size: 12px; font-weight: 700; letter-spacing: 0.05em; color: var(--text-3); text-transform: uppercase; padding: 12px 20px 6px; }
 .pick-crumbs { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 20px 8px; background: var(--surface); }

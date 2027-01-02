@@ -155,7 +155,7 @@ func (s *server) handleExplain(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	l, ok := s.liveSessionNamed(req.Name)
+	l, ok := s.claudeSessionNamed(req.Name)
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
@@ -252,7 +252,7 @@ func speechFor(ctx context.Context, l liveSession) (key, say string, parts []str
 // prepareSpeech starts the retelling and its server voice clips the moment a turn ends in a session
 // in car mode, so they're made or on the way by the time the page asks.
 func (s *server) prepareSpeech(name string) {
-	l, ok := s.liveSessionNamed(name)
+	l, ok := s.claudeSessionNamed(name)
 	if !ok {
 		return
 	}
@@ -284,7 +284,7 @@ func (s *server) carRecently(name string) bool {
 }
 
 func (s *server) handleSpeech(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.liveSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.claudeSessionNamed(r.URL.Query().Get("name"))
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
