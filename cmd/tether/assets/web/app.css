@@ -1179,7 +1179,10 @@ pre.has-copy { position: relative; padding-top: 30px; }
 .menu .model-item { display: flex; justify-content: space-between; gap: 18px; white-space: nowrap; }
 .model-now { color: var(--text-2); }
 #codex-model-title:focus { outline: none; }
-#codex-model + label { margin-top: 14px; }
+#codex-model { flex-direction: column; flex: none; max-height: min(300px, 45dvh); overflow-y: auto; }
+#codex-model .seg-opt { flex: none; text-align: left; padding: 0 10px; }
+#codex-effort { flex-wrap: wrap; }
+#codex-effort .seg-opt { flex: 1 0 22%; }
 @media (max-width: 899px) {
 	.codex .perm-chip { display: none; }
 	.codex .model-now { max-width: calc(100vw - 130px); overflow: hidden; text-overflow: ellipsis; }

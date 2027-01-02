@@ -6,9 +6,6 @@ package main
 import (
 	"cmp"
 	"errors"
-	"slices"
-	"strings"
-	"time"
 )
 
 type codexModel struct {
@@ -85,35 +82,4 @@ func (b *codexBridge) settingsUpdate(a codexAction, params map[string]string) er
 		}
 	}
 	return errors.New("choose a listed Codex model and effort")
-}
-
-// Already running panes keep the old bridge until exit. Only open the native
-// picker at an empty prompt, and never submit a draft.
-func codexPicker(name, thread, kind string) error {
-	defer lockScreen(name)()
-	st := readStates()[name]
-	if thread == "" || st.SessionID != thread || st.CodexModel != "" || st.State != "idle" {
-		return errors.New("wait for Codex to be idle in this conversation")
-	}
-	command := "/model"
-	if kind == "mode" {
-		command = "/permissions"
-	}
-	screen, _ := tmux("capture-pane", "-e", "-p", "-t", "="+name+":")
-	lines := strings.Split(strings.TrimRight(screen, "\n"), "\n")
-	if !slices.ContainsFunc(lines[max(0, len(lines)-6):], func(line string) bool {
-		return hintRe.MatchString(line) && terminalRe.ReplaceAllString(line, "") == "› Ask Codex to do anything"
-	}) {
-		return errors.New("open the terminal and clear the Codex input first")
-	}
-	if err := pressKeys(name, []string{"lit:" + command}); err != nil {
-		return err
-	}
-	if !waitCleared(time.Second, func() bool {
-		lines := paneLines(name)
-		return slices.Contains(lines[max(0, len(lines)-6):], "› "+command)
-	}) {
-		return errors.New("check the Codex terminal to finish opening the picker")
-	}
-	return pressKeys(name, []string{"Enter"})
 }

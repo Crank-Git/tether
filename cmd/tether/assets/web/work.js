@@ -141,7 +141,12 @@ function permMode(v, mode) {
 function openPermModes() {
 	const v = view, box = $('perm-opts'), err = $('perm-err');
 	if (!v) return;
-	if (v.codex && !v.perm) return codexPicker(v, 'mode');
+	if (v.codex && !v.perm) {
+		box.replaceChildren();
+		err.textContent = codexResumeNotice;
+		$('perm-dialog').showModal();
+		return;
+	}
 	const modes = v.codex ? CODEX_MODES : PERM_MODES, threadId = v.chat?.transcript;
 	err.textContent = '';
 	box.replaceChildren(...modes.map(([mode, label, about]) => {

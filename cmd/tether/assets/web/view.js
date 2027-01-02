@@ -245,6 +245,7 @@ function closeView() {
 	stopChat(v);
 	v.gone.abort();
 	closeSwitchSheet();
+	codexModelSheet.close();
 	leaveCommands();
 	renderModelChip(null);
 	renderUnsent(v, null);

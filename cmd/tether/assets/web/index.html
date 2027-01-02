@@ -324,16 +324,19 @@
 	<div class="dialog-actions"><button type="button" class="btn ghost" id="rewind-close">Cancel</button></div>
 </dialog>
 
-<dialog id="codex-model-dialog" class="dialog" aria-labelledby="codex-model-title">
-	<p class="dialog-title" id="codex-model-title" tabindex="-1" autofocus>Model and effort</p>
-	<label class="sheet-label" for="codex-model">Model</label>
-	<select id="codex-model"></select>
-	<label class="sheet-label" for="codex-effort">Reasoning effort</label>
-	<select id="codex-effort"></select>
-	<p class="ask-err" id="codex-model-err" role="alert"></p>
-	<div class="dialog-actions">
-		<button type="button" class="btn ghost" id="codex-model-close">Cancel</button>
-		<button type="button" class="btn primary" id="codex-model-apply">Switch</button>
+<dialog id="codex-model-dialog" class="dialog sheet" aria-labelledby="codex-model-title">
+	<div class="sheet-body">
+		<h2 class="sheet-title" id="codex-model-title" tabindex="-1" autofocus>Model and effort</h2>
+		<div id="codex-model" class="seg" role="radiogroup" aria-label="Model" hidden></div>
+		<div id="codex-effort-row" class="sheet-row" hidden>
+			<span class="sheet-label" id="codex-effort-title">Reasoning effort</span>
+			<div id="codex-effort" class="seg" role="radiogroup" aria-labelledby="codex-effort-title"></div>
+		</div>
+		<p class="ask-err" id="codex-model-err" role="status"></p>
+		<div class="sheet-actions">
+			<button type="button" class="btn primary sheet-wide" id="codex-model-apply">Switch</button>
+			<button type="button" class="btn sheet-wide" id="codex-model-close">Close</button>
+		</div>
 	</div>
 </dialog>
 

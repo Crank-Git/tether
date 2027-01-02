@@ -213,64 +213,71 @@ let dryTimer = 0, drySeq = 0, dryDue = false, applying = false;
 
 const MODEL_LABELS = { fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
 
-async function codexPicker(v, kind) {
-	try {
-		await api('/api/' + kind, { name: v.name, threadId: v.chat.transcript });
-		setMode(v, 'term');
-	} catch (x) { toast(x.message); }
-}
+const codexModelSheet = $('codex-model-dialog');
+const codexResumeNotice = 'End this session and reopen the conversation from Recents to use these controls.';
 
-async function openCodexModel(v, prefill) {
-	const current = chipChat(v.name).m, threadId = v.chat.transcript;
-	if (!current?.id) return codexPicker(v, 'model');
-	const dialog = $('codex-model-dialog'), model = $('codex-model'), effort = $('codex-effort');
+async function openCodexModel(v, prefill, part) {
+	const current = chipChat(v.name).m, threadId = v.chat?.transcript;
+	const model = $('codex-model'), effort = $('codex-effort'), row = $('codex-effort-row');
 	const apply = $('codex-model-apply'), err = $('codex-model-err');
-	$('codex-model-close').onclick = () => dialog.close();
-	model.replaceChildren(new Option('Loading…', ''));
-	effort.replaceChildren();
-	model.disabled = effort.disabled = apply.disabled = true;
-	err.textContent = '';
-	dialog.showModal();
+	model.hidden = row.hidden = apply.hidden = true;
+	// Each opening gets new handlers, even when the model list is unchanged.
+	delete model.dataset.items;
+	delete effort.dataset.items;
+	err.textContent = current?.id ? 'Loading models…' : codexResumeNotice;
+	const chip = $(part === 'effort' ? 'effort-chip' : 'model-chip');
+	const anchor = chip.offsetParent ? chip : $('menu-btn');
+	showModelSheet(codexModelSheet, anchor);
+	if (!current?.id) return;
 	let models;
 	try {
 		({ models } = await api('/api/models?' + new URLSearchParams({ name: v.name })));
 		if (!models?.length) throw new Error('Codex returned no models');
 	} catch (x) { err.textContent = x.message; return; }
-	if (!dialog.open || view !== v) return;
-	model.replaceChildren(...models.map((m) => new Option(m.displayName || m.model, m.model)));
-	model.value = models.some((m) => m.model === prefill?.model) ? prefill.model : current.id;
-	if (!model.value) {
-		const option = new Option(current.id + ' (current)', '');
-		option.disabled = true;
-		model.prepend(option);
-		model.value = '';
+	if (!codexModelSheet.open || view !== v) return;
+
+	const items = models.map((m) => ({ value: m.model, label: m.displayName || m.model }));
+	const active = models.find((m) => m.model === current.id);
+	const initialEffort = current.effort || active?.defaultReasoningEffort || '';
+	let choice = models.find((m) => m.model === prefill?.model) || active;
+	let level = prefill?.effort || initialEffort;
+
+	function render() {
+		segmented(model, items, choice?.model, (id) => {
+			choice = models.find((m) => m.model === id);
+			render();
+		});
+		const levels = (choice?.supportedReasoningEfforts || []).map(({reasoningEffort}) => ({ value: reasoningEffort, label: reasoningEffort }));
+		if (!levels.some((e) => e.value === level)) level = choice?.defaultReasoningEffort || levels[0]?.value || '';
+		segmented(effort, levels, level, (value) => { level = value; render(); });
+		row.hidden = !levels.length;
+		apply.disabled = !choice || (choice.model === current.id && level === initialEffort);
 	}
-	model.disabled = false;
-	const initialEffort = current.effort || models.find((m) => m.model === current.id)?.defaultReasoningEffort || '';
-	function changed() {
-		apply.disabled = !model.value || (model.value === current.id && effort.value === initialEffort);
-	}
-	function levels(want) {
-		const m = models.find((m) => m.model === model.value);
-		const choices = m?.supportedReasoningEfforts || [];
-		effort.replaceChildren(...choices.map((e) => new Option(e.reasoningEffort, e.reasoningEffort)));
-		effort.disabled = !choices.length;
-		if (!choices.length) effort.add(new Option(m ? 'Default' : current.effort || 'Default', ''));
-		else if (choices.some((e) => e.reasoningEffort === want)) effort.value = want;
-		else if (m.defaultReasoningEffort) effort.value = m.defaultReasoningEffort;
-		changed();
-	}
-	levels(prefill?.effort || current.effort);
-	model.onchange = () => levels(effort.value);
-	effort.onchange = changed;
+	err.textContent = active ? '' : `Current model: ${current.id}`;
+	model.hidden = apply.hidden = false;
+	render();
+	model.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });
 	apply.onclick = async () => {
 		apply.disabled = true;
+		model.inert = effort.inert = true;
 		try {
-			await api('/api/model', { name: v.name, threadId, model: model.value, effort: effort.value });
-			dialog.close();
+			await api('/api/model', { name: v.name, threadId, model: choice.model, effort: level });
+			codexModelSheet.close();
 			if (view === v) pollChat(v, true);
-		} catch (x) { err.textContent = x.message; changed(); }
+		} catch (x) { err.textContent = x.message; render(); }
+		finally { model.inert = effort.inert = false; }
 	};
+}
+
+$('codex-model-close').onclick = () => codexModelSheet.close();
+codexModelSheet.addEventListener('click', (e) => { if (e.target === codexModelSheet) codexModelSheet.close(); });
+
+function showModelSheet(dialog, anchor) {
+	const at = anchor.getBoundingClientRect();
+	dialog.style.top = `${at.bottom + 6}px`;
+	dialog.style.maxHeight = `calc(100dvh - ${at.bottom + 14}px)`;
+	if (!dialog.open) dialog.showModal();
+	dialog.style.left = `${Math.max(8, Math.min(at.left - 12, document.documentElement.clientWidth - dialog.offsetWidth - 8))}px`;
 }
 
 // openSwitchSheet opens the sheet for a chat, prefilled from /model or /effort typed in the compose box.
@@ -278,7 +285,7 @@ async function openCodexModel(v, prefill) {
 let sheetFrom = null; // what it opened under, which gets the focus back
 function openSwitchSheet(v, prefill, part = '') {
 	if (!v) return;
-	if (v.codex) return openCodexModel(v, prefill);
+	if (v.codex) return openCodexModel(v, prefill, part);
 	const st = chipChat(v.name);
 	const m = st.m || { id: '', name: '', effort: '', ultracode: false };
 	sheet.name = v.name;
@@ -316,11 +323,7 @@ function openSwitchSheet(v, prefill, part = '') {
 	sheetFrom = $(part === 'effort' ? 'effort-chip' : 'model-chip');
 	if (!sheetFrom.offsetParent) sheetFrom = $('menu-btn'); // on a phone they're in its menu
 	sheetFrom.setAttribute('aria-expanded', 'true');
-	const at = sheetFrom.getBoundingClientRect();
-	sheet.style.top = `${at.bottom + 6}px`;
-	sheet.style.maxHeight = `calc(100dvh - ${at.bottom + 14}px)`;
-	if (!sheet.open) sheet.showModal();
-	sheet.style.left = `${Math.max(8, Math.min(at.left - 12, document.documentElement.clientWidth - sheet.offsetWidth - 8))}px`;
+	showModelSheet(sheet, sheetFrom);
 	const first = sheet.mode === 'pick' // a choice, not the text field: no keyboard popping up on a phone
 		? $(part === 'effort' ? 'sheet-efforts' : 'sheet-models').querySelector('[tabindex="0"]')
 		: [$('sheet-cancel'), $('sheet-now')].find((b) => !b.hidden); // the safe choice first
@@ -410,7 +413,7 @@ function segmented(group, items, value, onPick) {
 	}
 }
 
-for (const id of ['sheet-models', 'sheet-efforts']) {
+for (const id of ['sheet-models', 'sheet-efforts', 'codex-model', 'codex-effort']) {
 	$(id).addEventListener('keydown', (e) => {
 		const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
 		const btns = [...e.currentTarget.children];
