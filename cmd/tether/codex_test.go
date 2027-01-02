@@ -99,6 +99,22 @@ func TestCodexTerminalSession(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Open the terminal") {
 		t.Fatalf("missing terminal guidance for Codex: %d %s", w.Code, w.Body)
 	}
+	// The browser must get the current thread ID even if its live list was cached
+	// before Codex finished starting or resuming.
+	const thread = "01234567-aaaa-4aaa-8aaa-123456789abc"
+	bridge := codexBridge{name: codex, thread: thread, cwd: dir}
+	bridge.appendLine(map[string]any{"type": "session", "cwd": dir})
+	bridge.message("user", "first", "a resumed message")
+	bridge.saveState()
+	w = httptest.NewRecorder()
+	s.handleChat(w, httptest.NewRequest(http.MethodGet, "/api/chat?name="+codex, nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"transcript":"`+thread+`"`) {
+		t.Fatalf("fresh Codex transcript missing from chat: %d %s", w.Code, w.Body)
+	}
+	if got := liveCodexThread(thread); got != codex {
+		t.Fatalf("resume for %s should reuse %s, got %s", thread, codex, got)
+	}
+
 	if err := killSession(codex); err != nil || sessionExists(codex) || !sessionExists(claude) || !sessionExists(qwen) {
 		t.Fatalf("ending Codex: %v, Codex live = %t, Claude live = %t", err, sessionExists(codex), sessionExists(claude))
 	}

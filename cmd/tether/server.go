@@ -749,6 +749,13 @@ func (s *server) handleResume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if t.Codex {
+		lock := sessionLock("codex-resume-" + t.ID)
+		lock.Lock()
+		defer lock.Unlock()
+		if name := liveCodexThread(t.ID); name != "" {
+			writeJSON(w, map[string]string{"name": name})
+			return
+		}
 		bin, err := codexPath()
 		if err == nil {
 			var argv []string
@@ -871,7 +878,20 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 			markWatching(l.Name, false)
 		}
 	}
-	path, ok := sessionTranscript(l.Name)
+	var codex HookState
+	var path string
+	if isCodex(l.Name) {
+		codex = readStates()[l.Name]
+		l.SessionID, l.State = codex.SessionID, cmp.Or(codex.State, "running")
+		path = codex.Transcript
+		if t, found := transcripts.byPath(path); found && t.Codex {
+			l.Title, ok = t.Title, true
+		} else {
+			ok = false
+		}
+	} else {
+		path, ok = sessionTranscript(l.Name)
+	}
 	if !ok {
 		resp := map[string]any{"events": []ChatEvent{}, "offset": -1, "transcript": "", "state": l.State, "model": s.modelInfo(l.Name)}
 		if isCodex(l.Name) {
@@ -923,11 +943,10 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"events": events, "start": start, "offset": next, "more": moreChat(path, offset, next), "transcript": l.SessionID, "state": l.State, "title": l.Title, "model": s.modelInfo(l.Name)}
 	if isCodex(l.Name) {
-		st := readStates()[l.Name]
-		resp["state"], resp["prompt"], resp["error"] = st.State, st.CodexPrompt, st.Error
+		resp["prompt"], resp["error"] = codex.CodexPrompt, codex.Error
 		resp["context"] = sessionContext(l.Name)
 		resp["model"] = nil
-		if st.State == "waiting" && st.CodexAsk == nil && st.CodexPrompt == nil {
+		if codex.State == "waiting" && codex.CodexAsk == nil && codex.CodexPrompt == nil {
 			resp["notice"] = "Codex is waiting for an answer in the terminal."
 		}
 		if g := gitStatus(l.Cwd); g != nil {
