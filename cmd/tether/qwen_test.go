@@ -136,6 +136,7 @@ func TestQwenStopped(t *testing.T) {
 }
 
 func TestQwenTranscripts(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	const id = "0123abcd-0000-4000-8000-000000000003"
 	path := writeQwen(t, id, qwenUser, qwenCall, qwenAsk, qwenTitle)
 	got, ok := transcripts.find(id)

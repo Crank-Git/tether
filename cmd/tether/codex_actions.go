@@ -128,8 +128,16 @@ func (b *codexBridge) handleAction(w http.ResponseWriter, r *http.Request) {
 	}
 	waiter := make(chan codexWire, 1)
 	b.mu.Lock()
+	resume := b.resume
 	wait, err := b.action(a, waiter)
 	b.mu.Unlock()
+	if err == nil && resume != nil && !waitCleared(3*time.Second, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.resume == nil || b.resume.Key != a.Key
+	}) {
+		err = errors.New("Codex did not finish resuming. Check the terminal")
+	}
 	if err != nil {
 		httpError(w, err, http.StatusConflict)
 		return
@@ -160,6 +168,16 @@ func (b *codexBridge) handleAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *codexBridge) action(a codexAction, waiter chan codexWire) (bool, error) {
+	if p := b.resume; p != nil {
+		if a.Kind != "prompt" || a.Key != p.Key || a.N < 1 || a.N > len(p.Options) {
+			return false, errors.New("resolve the Codex session conflict first")
+		}
+		// Retry and fork belong to the TUI. Never type into a different screen.
+		if !screenHas(paneLines(b.name), "r retry f fork") {
+			return false, errors.New("the Codex retry screen is no longer showing")
+		}
+		return false, pressKeys(b.name, p.Options[a.N-1].keys)
+	}
 	if b.thread == "" {
 		return false, errors.New("open the terminal to finish starting Codex")
 	}

@@ -42,13 +42,50 @@ type codexItem struct {
 	} `json:"changes"`
 }
 
+// The Codex daemon can keep an idle thread for a minute after its last client exits.
+func (b *codexBridge) resumeLocked(id, key string) {
+	if b.resume == nil || !strings.HasPrefix(b.resume.Key, id+":") {
+		p := &Prompt{
+			Title:    "Codex session in use",
+			Question: "Close this conversation in the other app. Tether will retry once in about a minute. Fork a copy to keep both open.",
+			Options: []PromptOption{
+				{N: 1, Label: "Retry", keys: []string{"r"}},
+				{N: 2, Label: "Fork a copy", keys: []string{"f"}},
+			},
+		}
+		b.resume = p
+		time.AfterFunc(65*time.Second, func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.resume == p && b.ctx.Err() == nil {
+				p.Question = "Close this conversation in the other app and retry, or fork a copy to keep both open."
+				b.action(codexAction{Kind: "prompt", Key: p.Key, N: 1}, nil)
+				b.saveState()
+			}
+		})
+	} else {
+		b.resume.Title = "Codex session still in use"
+	}
+	b.resume.Key = id + ":" + key
+	b.saveState()
+}
+
 func (b *codexBridge) observe(m codexWire) {
 	if m.Method == "" {
 		key := string(m.ID)
-		if _, ok := b.calls[key]; ok {
+		if method, ok := b.calls[key]; ok {
 			delete(b.calls, key)
+			if method == "thread/resume" && m.Error != nil {
+				id, ok := strings.CutPrefix(m.Error.Message, "thread ")
+				id, locked := strings.CutSuffix(id, " already has an active writer")
+				if ok && locked && uuidRe.MatchString(id) {
+					b.resumeLocked(id, key)
+				}
+				return
+			}
 			var v struct{ Thread codexThread }
 			if json.Unmarshal(m.Result, &v) == nil && !v.Thread.Ephemeral && uuidRe.MatchString(v.Thread.ID) {
+				b.resume = nil
 				b.thread, b.cwd, b.title = v.Thread.ID, v.Thread.Cwd, v.Thread.Name
 				b.busy, b.turn, b.err, b.queue, b.requests = false, "", "", nil, nil
 				b.edits = nil

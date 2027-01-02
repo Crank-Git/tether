@@ -37,7 +37,8 @@ async function openView(name) {
 	closeSettings();
 	$('view').hidden = false;
 	const codex = isCodex(name);
-	$('side-item').hidden = $('car-item').hidden = codex || isQwen(name);
+	$('side-item').hidden = codex || isQwen(name);
+	$('car-item').hidden = isQwen(name);
 	giveTheme(name);
 	applyTheme(themeId(name));
 	viewHeader(name, 'running');

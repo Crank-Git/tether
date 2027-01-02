@@ -449,22 +449,27 @@ const parentOf = (rel) => rel.split('/').slice(0, -1).join('/');
 
 async function loadDirs() {
 	try {
-		Object.assign(pick, await api('/api/dirs'));
-		renderAgentPicker();
+		const data = await api('/api/dirs');
+		const changed = pick.defaultAgent !== data.defaultAgent;
+		Object.assign(pick, data);
+		renderAgentPicker(changed);
 		renderPick();
 	} catch { /* the browser still works */ }
 }
 
 const newAgent = $('new-agent');
+const defaultAgent = $('default-agent');
+for (const option of newAgent.options) defaultAgent.append(option.cloneNode(true));
 
 function renderAgentPicker(reset = false) {
 	const wasHidden = newAgent.parentElement.hidden;
 	const codex = pick.codex;
 	const available = { claude: pick.claude !== false, qwen: pick.qwen, codex };
 	for (const option of newAgent.options) option.disabled = !available[option.value];
+	for (const option of defaultAgent.options) option.disabled = !!option.value && !available[option.value];
 	newAgent.parentElement.hidden = !pick.qwen && !codex;
 	if (reset || wasHidden || newAgent.selectedOptions[0]?.disabled) {
-		const saved = localStorage.getItem('tether.agent')?.toLowerCase();
+		const saved = available[pick.defaultAgent] ? pick.defaultAgent : localStorage.getItem('tether.agent')?.toLowerCase();
 		newAgent.value = available[saved] ? saved : ['claude', 'qwen', 'codex'].find((agent) => available[agent]) || 'claude';
 	}
 }
@@ -602,7 +607,7 @@ $('new-btn').onclick = () => {
 	loadDirs();
 	browse('');
 	$('new-dialog').showModal();
-	if (window.matchMedia('(pointer: coarse)').matches) $('new-search').blur(); // no keyboard until you tap search
+	if (!touch) $('new-search').focus();
 };
 
 // Rename runs Claude's own /rename, which saves the name in the transcript. While Claude is working the

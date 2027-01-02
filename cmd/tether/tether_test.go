@@ -512,6 +512,7 @@ func TestLinePrompt(t *testing.T) {
 }
 
 func TestParseTranscript(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	dir := t.TempDir()
 	t.Setenv("TETHER_PROJECTS_DIR", dir)
 	id := "0123abcd-0000-4000-8000-000000000001"

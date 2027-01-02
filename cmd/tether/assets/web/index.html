@@ -96,6 +96,12 @@
 		<h1 class="set-title">Settings</h1>
 	</header>
 	<section class="set-sec">
+		<h2 class="set-label">New sessions</h2>
+		<div class="set-card">
+			<label class="set-row"><span class="set-name">Default agent<small>Applies to all devices</small></span><select id="default-agent" disabled><option value="">Last used</option></select></label>
+		</div>
+	</section>
+	<section class="set-sec">
 		<h2 class="set-label">Notifications</h2>
 		<div id="srv-ntfy"></div>
 		<div class="set-card">
@@ -246,9 +252,9 @@
 	</form>
 </section>
 
-<dialog id="new-dialog" class="dialog new-dialog">
+<dialog id="new-dialog" class="dialog new-dialog" aria-labelledby="new-title">
 	<form id="new-form" autocomplete="off">
-		<p class="dialog-title">New session</p>
+		<p class="dialog-title" id="new-title" tabindex="-1" autofocus>New session</p>
 		<label class="new-agent" hidden>Agent
 			<select id="new-agent">
 				<option value="claude">Claude Code</option>

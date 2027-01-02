@@ -195,7 +195,8 @@ launchctl load -w ~/Library/LaunchAgents/tether.plist</code></pre>
 		<p>Install the <a href="https://developers.openai.com/codex/cli/">Codex CLI</a> on the Tether host and sign in there with <code>codex login</code>. The <b>New session</b> picker offers <b>Codex</b> when the Tether server finds <code>codex</code> on its PATH. Set <code>TETHER_CODEX</code> in the server's environment to use a specific executable.</p>
 		<p>Choose a project and start <b>Codex</b>, or run <code>tether codex</code> in a local terminal. You can pass interactive Codex arguments after <code>tether codex</code>. Reopen a live session from Tether's home screen or with <code>tether attach &lt;name&gt;</code>.</p>
 		<p>Send prompts, answer questions, respond to command and file approvals, and stop a turn from Tether’s chat. Chat and terminal views share the same running Codex conversation. Tether records messages it observes so they appear in Recent and search. Use <b>Recent</b> to resume a conversation or run <code>tether codex resume</code> in a terminal for other saved conversations.</p>
-		<p>Open the terminal for sign-in, workspace trust, slash commands, model and permission controls, and approvals that need Codex’s full permission dialog. Car mode and Claude’s provider-specific tools are available in Claude Code sessions. The chat integration was tested with Codex CLI 0.180.0.</p>
+		<p>If another Codex session has the conversation open, close it there. Codex can take a minute to release it. Tether retries once after 65 seconds, or you can tap <b>Retry</b> in chat. To keep both open, tap <b>Fork a copy</b>. Messages sent to the copy stay separate from the original.</p>
+		<p>Open the terminal for sign-in, workspace trust, slash commands, model and permission controls, and approvals that need Codex’s full permission dialog. The chat integration was tested with Codex CLI 0.180.0.</p>
 		<p>For a Codex-only setup, build or download the Tether binary and run <code>tether serve -root "$PWD"</code> from the directory that should contain your projects. See <a href="#commands">server options</a> for more. The <code>tether install</code> command sets up the Claude Code hooks and service.</p>
 
 		<h2 id="chat">Chat</h2>
@@ -260,6 +261,7 @@ launchctl load -w ~/Library/LaunchAgents/tether.plist</code></pre>
 		<h2 id="settings">Settings</h2>
 		<p>The gear at the top right opens the settings page:</p>
 		<ul>
+			<li><b>Default agent</b> selects the starting agent for new sessions on all devices. You can choose a different agent for one session. <b>Last used</b> remembers each device’s last choice.</li>
 			<li><b>Theme:</b> 25 dark themes, per device, with the browser tab's icon to match, and the home screen icon if you add the app after picking it (it stays blue with a theme per session), and a switch that gives each session a different one so you can tell them apart.</li>
 			<li><b>Servers:</b> <a href="#ntfy">phone alerts</a>, the <a href="#voice">server voice</a> and <a href="#stt">speech to text</a>. <b>Test</b> tries the values before you save them.</li>
 			<li><b>The rest:</b> car mode voice and speed, browser notifications, and on desktop the session hints and a wide mode for the chat and message box.</li>
@@ -271,7 +273,7 @@ launchctl load -w ~/Library/LaunchAgents/tether.plist</code></pre>
 		<h2 id="car">Car mode</h2>
 		<p>Turn it on from the chat menu, per session and per device.</p>
 		<ul>
-			<li>When a turn ends, Claude Haiku retells the reply in a line or two, without code, and it's read out loud.</li>
+			<li>When a turn ends, Claude Code uses Haiku to retell the reply in a line or two. For Codex, Car mode reads the first 50 words of the final answer or less, skipping code blocks. It works without Claude.</li>
 			<li>Permission prompts are read as "Claude wants to run a git command. Approve or deny?", and questions with their options.</li>
 			<li>In hands-free mode, when the chat you're viewing starts waiting on you, a distinct two-note "Claude needs you" cue plays, with a vibration on Android. It plays only for the session on screen, with its chat open, while the page is focused. While you're talking it only vibrates. The generic alert tone is skipped for a session car mode cues.</li>
 			<li>The first time hands-free listening needs the microphone allowed, it says "Allow the microphone on the screen first."</li>

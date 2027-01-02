@@ -46,6 +46,7 @@ type codexBridge struct {
 	waiters  map[string]chan codexWire
 	next     uint64
 	thread   string
+	resume   *Prompt
 	cwd      string
 	title    string
 	turn     string
@@ -268,6 +269,9 @@ func (b *codexBridge) saveState() {
 			st.CodexPrompt, st.CodexAsk = pending.prompt, pending.ask
 			break
 		}
+	}
+	if b.resume != nil {
+		st.State, st.CodexPrompt, st.CodexAsk = "waiting", b.resume, nil
 	}
 	writeState(b.name, st)
 }

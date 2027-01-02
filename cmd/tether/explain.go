@@ -206,18 +206,22 @@ func speechStyle() string {
 	return "\n\nSpeak in this style, while keeping every rule above:\n" + clip(style, 4000)
 }
 
-// lastReply is Claude's text since the last thing you sent, and the transcript offset it ends at.
+// lastReply returns the reply since the last thing you sent and its transcript offset.
 func lastReply(path string) (string, int64, error) {
 	events, end, err := readChat(path, -1)
 	if err != nil {
 		return "", 0, err
 	}
 	var parts []string
+	codex := isCodexTranscript(path)
 	for _, e := range events {
 		switch e.K {
 		case "user":
 			parts = nil
 		case "text":
+			if codex { // Codex also sends progress updates before its final answer.
+				parts = nil
+			}
 			parts = append(parts, e.Text)
 		}
 	}
@@ -238,6 +242,10 @@ func speechFor(ctx context.Context, l liveSession) (key, say string, parts []str
 	key = fmt.Sprintf("%s:%d", l.SessionID, end)
 	if text == "" {
 		return key, "", nil, nil
+	}
+	if isCodex(l.Name) {
+		// The browser's speakable filter handles code and tables before either voice reads it.
+		return key, clip(text, speechInputMax), nil, nil
 	}
 	if len(text) > speechInputMax {
 		text = "…" + strings.ToValidUTF8(text[len(text)-speechInputMax:], "") // the end of a long reply is what it concludes
@@ -284,7 +292,7 @@ func (s *server) carRecently(name string) bool {
 }
 
 func (s *server) handleSpeech(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.hookSessionNamed(r.URL.Query().Get("name"))
+	l, ok := s.liveSessionNamed(r.URL.Query().Get("name"))
 	if !ok {
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return

@@ -559,7 +559,7 @@ func (s *server) handleDirs(w http.ResponseWriter, r *http.Request) {
 	}
 	_, codexErr := codexPath()
 	_, qwenErr := qwenPath()
-	writeJSON(w, map[string]any{"root": s.newRoot, "recent": recent, "repos": repos, "icons": icons, "claude": len(s.claude) > 0, "codex": codexErr == nil, "qwen": qwenErr == nil})
+	writeJSON(w, map[string]any{"root": s.newRoot, "recent": recent, "repos": repos, "icons": icons, "claude": len(s.claude) > 0, "codex": codexErr == nil, "qwen": qwenErr == nil, "defaultAgent": readEnv(sessionsConfigPath())["DEFAULT_AGENT"]})
 }
 
 // handleIcon serves the icon of the git repo holding dir (see repoIcon). The file is checked again
@@ -896,7 +896,11 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{"events": []ChatEvent{}, "offset": -1, "transcript": "", "state": l.State, "model": s.modelInfo(l.Name)}
 		if isCodex(l.Name) {
 			resp["model"] = nil
-			resp["notice"] = "Open the terminal to sign in, trust the workspace, or select a saved Codex session."
+			if codex.CodexPrompt != nil {
+				resp["prompt"] = codex.CodexPrompt
+			} else {
+				resp["notice"] = "Open the terminal to sign in, trust the workspace, or select a saved Codex session."
+			}
 			writeJSON(w, resp)
 			return
 		}

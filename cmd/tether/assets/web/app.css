@@ -1046,7 +1046,7 @@ pre.has-copy { position: relative; padding-top: 30px; }
 .new-dialog { width: min(92vw, 440px); }
 .new-dialog .dialog-title { margin-bottom: 12px; }
 .new-agent:not([hidden]) { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font: 500 14px var(--ui); }
-.new-agent select { flex: 1; padding: 8px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.new-agent select, #default-agent { flex: 1; padding: 8px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 .pick-list { margin: 8px -20px 0; height: min(52dvh, 440px); overflow-y: auto; }
 .pick-sec { font-size: 12px; font-weight: 700; letter-spacing: 0.05em; color: var(--text-3); text-transform: uppercase; padding: 12px 20px 6px; }
 .pick-crumbs { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 20px 8px; background: var(--surface); }

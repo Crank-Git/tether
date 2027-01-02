@@ -102,8 +102,50 @@ func TestCodexTerminalSession(t *testing.T) {
 	// The browser must get the current thread ID even if its live list was cached
 	// before Codex finished starting or resuming.
 	const thread = "01234567-aaaa-4aaa-8aaa-123456789abc"
-	bridge := codexBridge{name: codex, thread: thread, cwd: dir}
-	bridge.appendLine(map[string]any{"type": "session", "cwd": dir})
+	bridge := codexBridge{name: codex, ctx: t.Context(), cwd: dir, calls: map[string]string{}}
+	reply := func(method, id, result string) {
+		t.Helper()
+		bridge.calls[id] = method
+		var m codexWire
+		if err := json.Unmarshal([]byte(`{"id":`+id+`,`+result+`}`), &m); err != nil {
+			t.Fatal(err)
+		}
+		bridge.observe(m)
+	}
+	const locked = `"error":{"code":-32600,"message":"thread ` + thread + ` already has an active writer"}`
+	reply("thread/start", "1", locked)
+	reply("thread/resume", "2", `"error":{"message":"thread not found"}`)
+	if bridge.resume != nil {
+		t.Fatal("unrelated error offered retry")
+	}
+	reply("thread/resume", "3", locked)
+	w = httptest.NewRecorder()
+	s.handleChat(w, httptest.NewRequest(http.MethodGet, "/api/chat?name="+codex, nil))
+	var chat struct {
+		State, Notice string
+		Prompt        *Prompt
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &chat); err != nil || chat.State != "waiting" || chat.Notice != "" || chat.Prompt == nil || len(chat.Prompt.Options) != 2 {
+		t.Fatalf("missing resume choices: %s", w.Body)
+	}
+	reply("thread/resume", "4", locked)
+	if bridge.resume.Key == chat.Prompt.Key {
+		t.Fatal("retry reused the previous prompt")
+	}
+	for _, action := range []codexAction{
+		{Kind: "send", Text: "must not reach the pane"},
+		{Kind: "prompt", Key: chat.Prompt.Key, N: 1},
+		{Kind: "prompt", Key: bridge.resume.Key, N: 3},
+		{Kind: "prompt", Key: bridge.resume.Key, N: 2}, // cat isn't showing the retry screen
+	} {
+		if _, err := bridge.action(action, nil); err == nil {
+			t.Fatalf("accepted %+v on the wrong screen", action)
+		}
+	}
+	reply("thread/resume", "5", `"result":{"thread":{"id":"`+thread+`"}}`)
+	if st := readStates()[codex]; st.State != "idle" || st.CodexPrompt != nil {
+		t.Fatalf("resume did not clear the lock: %+v", st)
+	}
 	bridge.message("user", "first", "a resumed message")
 	bridge.saveState()
 	w = httptest.NewRecorder()
@@ -113,6 +155,14 @@ func TestCodexTerminalSession(t *testing.T) {
 	}
 	if got := liveCodexThread(thread); got != codex {
 		t.Fatalf("resume for %s should reuse %s, got %s", thread, codex, got)
+	}
+
+	bridge.recordCompleted(codexItem{Type: "agentMessage", Text: "Progress update."})
+	bridge.recordCompleted(codexItem{Type: "agentMessage", Text: "Final reply."})
+	w = httptest.NewRecorder()
+	s.handleSpeech(w, httptest.NewRequest(http.MethodGet, "/api/speech?name="+codex, nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"text":"Final reply."`) {
+		t.Fatalf("unexpected Codex speech: %d %s", w.Code, w.Body)
 	}
 
 	if err := killSession(codex); err != nil || sessionExists(codex) || !sessionExists(claude) || !sessionExists(qwen) {
