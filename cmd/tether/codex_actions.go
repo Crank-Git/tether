@@ -134,6 +134,7 @@ func (b *codexBridge) handleAction(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	resume := b.resume
 	wait, err := b.action(a, waiter)
+	draining := b.queueWait == waiter
 	b.mu.Unlock()
 	if err == nil && resume != nil && !waitCleared(3*time.Second, func() bool {
 		b.mu.Lock()
@@ -150,7 +151,7 @@ func (b *codexBridge) handleAction(w http.ResponseWriter, r *http.Request) {
 		select {
 		case m := <-waiter:
 			if m.Error != nil {
-				if a.Kind == "send" {
+				if a.Kind == "send" && !draining {
 					b.mu.Lock()
 					if b.turn == "" {
 						b.busy = false
@@ -211,15 +212,36 @@ func (b *codexBridge) action(a codexAction, waiter chan codexWire) (bool, error)
 		}
 		return true, b.call("thread/settings/update", thread, waiter)
 	case "send":
-		if strings.TrimSpace(a.Text) == "" {
+		empty := strings.TrimSpace(a.Text) == ""
+		if empty && !a.Now {
 			return false, errors.New("write a message first")
+		}
+		if empty && len(b.queue) == 0 {
+			return false, nil
 		}
 		for _, p := range b.requests {
 			if !p.sent {
 				return false, errors.New("answer the Codex prompt first")
 			}
 		}
-		if b.busy && (!a.Now || b.turn == "") {
+		if a.Now && b.queueWait != nil {
+			return false, errors.New("Codex is already sending the queued messages")
+		}
+		if a.Now && len(b.queue) != 0 && (!b.busy || b.turn != "") {
+			messages := b.queue
+			if !empty {
+				messages = append(slices.Clone(messages), a.Text)
+			}
+			if err := b.startTurn(strings.Join(messages, "\n\n"), b.busy, waiter); err != nil {
+				return false, err
+			}
+			b.queueWait, b.queueCount = waiter, len(b.queue)
+			return true, nil
+		}
+		if empty {
+			return false, errors.New("Codex is starting a turn. Try Send now again in a moment")
+		}
+		if b.queueWait != nil || b.busy && (!a.Now || b.turn == "") {
 			if len(b.queue) >= 32 {
 				return false, errors.New("the Codex message queue is full")
 			}
@@ -238,6 +260,9 @@ func (b *codexBridge) action(a codexAction, waiter chan codexWire) (bool, error)
 		thread["name"] = a.Text
 		return true, b.call("thread/name/set", thread, waiter)
 	case "prompt", "answer":
+		if a.Kind == "answer" && strings.HasPrefix(a.Key, codexAsyncAskPrefix) {
+			return b.answerAsyncQuestion(a, waiter)
+		}
 		for i := range b.requests {
 			p := &b.requests[i]
 			if p.sent {
@@ -281,23 +306,28 @@ func codexAnswers(p codexRequest, got []Answer) (map[string]map[string][]string,
 	}
 	out := make(map[string]map[string][]string, len(got))
 	for i, a := range got {
-		var answers []string
-		if text := strings.TrimSpace(a.Text); text != "" {
-			answers = append(answers, text)
+		text, err := codexChoice(p.ask.Questions[i], a)
+		if err != nil {
+			return nil, err
 		}
-		opts := p.ask.Questions[i].Options
-		for _, c := range a.Choices {
-			if c < 1 || c > len(opts) {
-				return nil, errors.New("unknown Codex answer choice")
-			}
-			answers = append(answers, opts[c-1].Label)
-		}
-		if len(answers) != 1 {
-			return nil, errors.New("choose one answer for each Codex question")
-		}
-		out[p.questions[i]] = map[string][]string{"answers": answers}
+		out[p.questions[i]] = map[string][]string{"answers": {text}}
 	}
 	return out, nil
+}
+
+func codexChoice(q Question, a Answer) (string, error) {
+	text := strings.TrimSpace(a.Text)
+	if len(a.Choices) == 1 && text == "" {
+		c := a.Choices[0]
+		if c < 1 || c > len(q.Options) {
+			return "", errors.New("unknown Codex answer choice")
+		}
+		return q.Options[c-1].Label, nil
+	}
+	if len(a.Choices) == 0 && text != "" {
+		return text, nil
+	}
+	return "", errors.New("choose one answer for each Codex question")
 }
 
 func (b *codexBridge) startTurn(text string, steer bool, waiter chan codexWire) error {
@@ -313,6 +343,25 @@ func (b *codexBridge) startTurn(text string, steer bool, waiter chan codexWire) 
 	b.busy = true
 	b.saveState()
 	return nil
+}
+
+func (b *codexBridge) removeQueued(count int) {
+	b.queue = b.queue[count:]
+	b.appendLine(map[string]any{"type": "queue-operation", "operation": "popAll"})
+	for _, text := range b.queue {
+		b.appendLine(map[string]any{"type": "queue-operation", "operation": "enqueue", "content": text})
+	}
+}
+
+func (b *codexBridge) sendNextQueued() {
+	if b.busy || b.queueWait != nil || len(b.queue) == 0 {
+		return
+	}
+	if err := b.startTurn(b.queue[0], false, nil); err != nil {
+		b.err = err.Error()
+		return
+	}
+	b.removeQueued(1)
 }
 
 func codexControl(ctx context.Context, name string, a codexAction, reply *json.RawMessage) error {
@@ -353,6 +402,20 @@ func (s *server) handleCodexAction(w http.ResponseWriter, r *http.Request, name 
 		httpError(w, errors.New("unknown session"), http.StatusNotFound)
 		return
 	}
+	if action.Kind == "send" || action.Kind == "answer" {
+		defer lockScreen(name)()
+	}
+	if action.Kind == "answer" && strings.HasPrefix(action.Key, codexAsyncAskPrefix) {
+		state := readStates()[name]
+		if !state.CodexAsync {
+			if err := answerLegacyCodexQuestion(r.Context(), name, state, action); err != nil {
+				httpError(w, err, http.StatusConflict)
+				return
+			}
+			writeJSON(w, map[string]bool{"ok": true})
+			return
+		}
+	}
 	if (action.Kind == "models" || action.Kind == "model" || action.Kind == "mode") && readStates()[name].CodexModel == "" {
 		var err error
 		var reply any = map[string]bool{"ok": true}
@@ -373,6 +436,9 @@ func (s *server) handleCodexAction(w http.ResponseWriter, r *http.Request, name 
 	}
 	var reply json.RawMessage
 	if err := codexControl(r.Context(), name, action, &reply); err != nil {
+		if action.Kind == "send" && action.Now && strings.TrimSpace(action.Text) == "" && err.Error() == "write a message first" {
+			err = errors.New("Reopen this Codex session to use Send now")
+		}
 		httpError(w, err, http.StatusConflict)
 		return
 	}

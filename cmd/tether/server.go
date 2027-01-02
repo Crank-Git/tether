@@ -79,7 +79,8 @@ type server struct {
 	left sync.Map  // session name: when a page last stopped looking at it
 	sw   *switcher // per-chat model, effort and ultracode switches, see switch.go
 
-	rewinds sync.Map // session name: a rewind its transcript doesn't show yet, see rewind.go
+	rewinds       sync.Map // session name: a rewind its transcript doesn't show yet, see rewind.go
+	codexContexts sync.Map // thread and working directory: cached Codex context settings
 
 	startFn func(agent, dir string, argv []string) (string, error) // nil means newSession
 }
@@ -948,12 +949,20 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"events": events, "start": start, "offset": next, "more": moreChat(path, offset, next), "transcript": l.SessionID, "state": l.State, "title": l.Title, "model": s.modelInfo(l.Name)}
 	if isCodex(l.Name) {
 		resp["prompt"], resp["error"] = codex.CodexPrompt, codex.Error
-		resp["context"] = sessionContext(l.Name)
+		if !codex.CodexAsync {
+			question := legacyCodexQuestion(l.Name, codex)
+			resp["legacyQuestion"] = question
+			resp["events"] = slices.DeleteFunc(events, func(e ChatEvent) bool {
+				return (e.K == "user" && len(parseCodexAsyncReplies(e.Text)) > 0) ||
+					(question != nil && e.K == "text" && e.Text == question.Text)
+			})
+		}
 		settings := codexMenuSettings{id: codex.CodexModel, effort: codex.CodexEffort, mode: codex.CodexMode}
 		legacy := codex.CodexModel == ""
 		if legacy {
 			settings = legacyCodexSettings(l.Name, l.SessionID, nil)
 		}
+		resp["context"] = s.codexContext(l.Name, l.SessionID, l.Cwd, settings.id)
 		resp["model"] = map[string]any{"id": settings.id, "name": settings.name, "effort": settings.effort, "legacy": legacy}
 		resp["mode"] = settings.mode
 		if codex.State == "waiting" && codex.CodexAsk == nil && codex.CodexPrompt == nil {

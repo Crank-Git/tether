@@ -170,6 +170,218 @@ func TestCodexTerminalSession(t *testing.T) {
 	}
 }
 
+func TestCodexRedirectsInitialResume(t *testing.T) {
+	const id = "11111111-2222-3333-4444-555555555555"
+	data := []byte(`{"id":1,"method":"thread/resume","params":{"threadId":"` + id + `"}}`)
+	var up bytes.Buffer
+	b := &codexBridge{up: &up, calls: map[string]string{}}
+	b.attach = func(got string) bool {
+		if got != id {
+			t.Fatalf("attach requested for %q, want %q", got, id)
+		}
+		return true
+	}
+	if err := b.fromTUI(data); err != nil || up.Len() != 0 {
+		t.Fatalf("redirect wrote to the app server: %q, %v", up.String(), err)
+	}
+	b.thread = id
+	if err := b.fromTUI(data); err != nil || up.Len() == 0 {
+		t.Fatalf("running pane did not forward resume: %q, %v", up.String(), err)
+	}
+}
+
+func TestCodexSendQueuedNow(t *testing.T) {
+	const id = "11111111-2222-3333-4444-555555555555"
+	for _, rejected := range []bool{false, true} {
+		var up bytes.Buffer
+		b := &codexBridge{ctx: t.Context(), up: &up, thread: id, busy: true, turn: "active",
+			waiters: map[string]chan codexWire{}, queue: []string{"first", "second"}}
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		waiter := make(chan codexWire, 1)
+		if wait, err := b.action(codexAction{Kind: "send", Now: true}, waiter); !wait || err != nil {
+			t.Fatalf("Send now: wait=%t, err=%v", wait, err)
+		}
+		var sent struct {
+			ID     json.RawMessage
+			Method string
+			Params struct {
+				ExpectedTurnID string
+				Input          []struct{ Text string }
+			}
+		}
+		if err := json.Unmarshal(up.Bytes(), &sent); err != nil || sent.Method != "turn/steer" ||
+			sent.Params.ExpectedTurnID != "active" || len(sent.Params.Input) != 1 || sent.Params.Input[0].Text != "first\n\nsecond" {
+			t.Fatalf("unexpected steer: %s (%v)", up.String(), err)
+		}
+		up.Reset()
+		b.observe(codexWire{Method: "turn/completed", Params: json.RawMessage(`{"threadId":"` + id + `","turn":{"status":"completed"}}`)})
+		if _, err := b.action(codexAction{Kind: "send", Text: "later"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if up.Len() != 0 {
+			t.Fatalf("turn completion sent the queue again before the steer reply: %s", up.String())
+		}
+		result := `"result":{}`
+		if rejected {
+			result = `"error":{"message":"turn ended"}`
+		}
+		b.readApp(strings.NewReader(`{"id":`+string(sent.ID)+`,`+result+`}`), func() {})
+		next, remaining := "later", []string{}
+		if rejected {
+			next, remaining = "first", []string{"second", "later"}
+		}
+		if !slices.Equal(b.queue, remaining) || !strings.Contains(up.String(), `"text":"`+next+`"`) || len(waiter) != 1 {
+			t.Fatalf("rejected=%t: unexpected queue %q and next turn %s", rejected, b.queue, up.String())
+		}
+	}
+}
+
+func TestCodexAsyncQuestions(t *testing.T) {
+	const thread = "11111111-2222-3333-4444-555555555555"
+	const key = "codex-async:question"
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var up bytes.Buffer
+	b := &codexBridge{ctx: t.Context(), up: &up, thread: thread, busy: true, turn: "active",
+		waiters: map[string]chan codexWire{}}
+	b.observe(codexWire{Method: "item/completed", Params: json.RawMessage(`{"threadId":"` + thread + `",
+		"item":{"type":"agentMessage","id":"question","delivery":"async","text":"Which fruit?",
+		"questions":[{"title":"Which fruit?","options":["Apple","Pear"]},{"title":"Which snack?"}]}}`)})
+	b.asyncAsks = nil
+	b.restoreAsyncQuestions()
+	if ask := b.asyncAsks[key]; !ask.Async || len(ask.Questions) != 2 {
+		t.Fatalf("question was not restored: %+v", ask)
+	}
+	answer := codexAction{Kind: "answer", Key: key, Answers: []Answer{{Choices: []int{2}}, {Text: "Trail mix"}}}
+	for _, rejected := range []bool{true, false} {
+		up.Reset()
+		if wait, err := b.action(answer, nil); err != nil || !wait {
+			t.Fatalf("answer: wait=%t, err=%v", wait, err)
+		}
+		if _, err := b.action(answer, nil); err == nil {
+			t.Fatal("sent the same answer while a reply was pending")
+		}
+		var sent struct {
+			ID     json.RawMessage
+			Method string
+			Params struct {
+				ExpectedTurnID string
+				Input          []struct{ Text string }
+			}
+		}
+		if err := json.Unmarshal(up.Bytes(), &sent); err != nil || sent.Method != "turn/steer" ||
+			sent.Params.ExpectedTurnID != "active" || len(sent.Params.Input) != 1 {
+			t.Fatalf("unexpected steer: %s (%v)", up.String(), err)
+		}
+		want := []codexAsyncReply{
+			{Answer: "Pear", Question: "Which fruit?", QuestionItemID: `["request_user_input_async","question",0]`},
+			{Answer: "Trail mix", Question: "Which snack?", QuestionItemID: `["request_user_input_async","question",1]`},
+		}
+		if got := parseCodexAsyncReplies(sent.Params.Input[0].Text); !slices.Equal(got, want) {
+			t.Fatalf("unexpected reply: %v", got)
+		}
+		result := `"result":{}`
+		if rejected {
+			result = `"error":{"message":"turn ended"}`
+		}
+		b.readApp(strings.NewReader(`{"id":`+string(sent.ID)+`,`+result+`}`), func() {})
+		if _, pending := b.asyncAsks[key]; pending != rejected {
+			t.Fatalf("rejected=%t: question pending=%t", rejected, pending)
+		}
+	}
+	b.restoreAsyncQuestions()
+	if len(b.asyncAsks) != 0 {
+		t.Fatalf("restored an answered question: %v", b.asyncAsks)
+	}
+	events, _, err := readChat(codexLogPath(thread), 0)
+	if err != nil || len(events) != 2 || events[1].K != "result" || events[1].Text != "Pear, Trail mix" {
+		t.Fatalf("unexpected transcript: %+v (%v)", events, err)
+	}
+}
+
+func TestCodexCompactAt(t *testing.T) {
+	for _, c := range []struct{ usable, window, limit, want int64 }{
+		{475000, 500000, 193800, 193800},
+		{475000, 500000, 0, 450000},
+		{475000, 500000, 490000, 450000},
+		{475000, 0, 193800, 193800},
+		{475000, 0, 0, 0},
+	} {
+		if got := codexCompactAt(c.usable, c.window, c.limit); got != c.want {
+			t.Errorf("codexCompactAt(%d, %d, %d) = %d, want %d", c.usable, c.window, c.limit, got, c.want)
+		}
+	}
+}
+
+func TestCodexEditDiffs(t *testing.T) {
+	const thread = "11111111-2222-3333-4444-555555555555"
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	b := &codexBridge{thread: thread}
+	historyInput := json.RawMessage(`{"file_path":"/project/legacy.go","diff":"@@ -8 +9 @@\n-old\n+new\n"}`)
+	b.message("assistant", nil, []any{map[string]any{"type": "tool_use", "id": "old", "name": "Edit", "input": historyInput}})
+	b.message("user", nil, []any{map[string]any{"type": "tool_result", "tool_use_id": "old",
+		"content": "/project/legacy.go\n@@ -8 +9 @@\n-old\n+new\n\n/project/other.py\n@@ -2 +2 @@\n-gone\n+here\n"}})
+	var item codexItem
+	if err := json.Unmarshal([]byte(`{"id":"now","type":"fileChange","status":"completed","changes":[
+		{"path":"/project/new.go","diff":"package newfile\n","kind":{"type":"add"}},
+		{"path":"/project/removed.py","diff":"pass\n","kind":{"type":"delete"}}]}`), &item); err != nil {
+		t.Fatal(err)
+	}
+	b.recordStarted(item)
+	b.recordCompleted(item)
+	events, _, err := readChat(codexLogPath(thread), 0)
+	if err != nil || len(events) != 4 {
+		t.Fatalf("edit events: %+v (%v)", events, err)
+	}
+	if p := events[0].Patch; len(p) != 1 || p[0].OldStart != 8 || p[0].NewStart != 9 ||
+		!slices.Equal(p[0].Lines, []string{"-old", "+new"}) || events[0].Code != "" {
+		t.Fatalf("historical preview: %+v", events[0])
+	}
+	if p := events[1].Patches; len(p) != 2 || p[1].Path != "/project/other.py" ||
+		!slices.Equal(p[1].Hunks[0].Lines, []string{"-gone", "+here"}) {
+		t.Fatalf("historical result: %+v", events[1])
+	}
+	if p := events[2].Patch; len(p) != 1 || p[0].NewStart != 1 || !slices.Equal(p[0].Lines, []string{"+package newfile"}) {
+		t.Fatalf("new file preview: %+v", events[2])
+	}
+	if p := events[3].Patches; len(p) != 2 || p[1].Hunks[0].OldStart != 1 ||
+		!slices.Equal(p[1].Hunks[0].Lines, []string{"-pass"}) {
+		t.Fatalf("new result: %+v", events[3])
+	}
+}
+
+func TestLegacyCodexRolloutQuestion(t *testing.T) {
+	const thread = "11111111-2222-3333-4444-555555555555"
+	const key = "codex-async:question"
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	question := `{"type":"event_msg","payload":{"type":"item_completed","thread_id":"` + thread + `",` +
+		`"item":{"type":"AgentMessage","id":"question","delivery":"async","content":[{"type":"text","text":"Which fruit?"}],` +
+		`"questions":[{"title":"Which fruit?","options":["Apple","Pear"]}]}}}` + "\n"
+	if err := os.WriteFile(path, []byte(question), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &codexRolloutSettings{path: path}
+	r.read(thread)
+	if r.ask.ID != key || r.ask.Text != "Which fruit?" || r.answered != "" {
+		t.Fatalf("unexpected pending question: %+v", r.ask)
+	}
+	reply, err := codexQuestionReply(r.ask, []Answer{{Choices: []int{2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete := `{"type":"event_msg","payload":{"type":"item_completed","thread_id":"` + thread + `","item":{"type":"UserMessage","content":[{"type":"text","text":` + string(data) + `}]}}}` + "\n"
+	if err := os.WriteFile(path, []byte(question+complete), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.read(thread)
+	if r.answered != key {
+		t.Fatalf("terminal answer did not resolve the card: %q", r.answered)
+	}
+}
+
 func TestCodexSettings(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	var up bytes.Buffer

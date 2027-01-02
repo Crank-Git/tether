@@ -62,6 +62,8 @@ func main() {
 		err = cmdClaude(os.Args[2:])
 	case "codex":
 		err = cmdCodex(os.Args[2:])
+	case "codex-cli":
+		err = cmdCodexCLI(os.Args[2:])
 	case "codex-pane":
 		err = cmdCodexPane(os.Args[2:])
 	case "qwen":

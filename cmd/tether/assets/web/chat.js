@@ -241,6 +241,7 @@ function drawChat(v, data) {
 		log.replaceChildren();
 		c.tools.clear();
 		c.asks.clear();
+		c.legacyAsk = null;
 		c.group = null;
 		c.prevTS = 0;
 		c.followed = null;
@@ -258,6 +259,20 @@ function drawChat(v, data) {
 		renderEvent(v, e);
 		if (e.k === 'user') c.turn = []; // what a turn changed is counted from its message on
 		c.turn.push(e);
+	}
+	const legacy = data.legacyQuestion;
+	if (legacy?.id !== c.legacyAsk?.id) {
+		if (c.legacyAsk && !c.legacyAsk.card.classList.contains('done')) {
+			c.legacyAsk.card.remove();
+			c.asks.delete(c.legacyAsk.id);
+		}
+		c.legacyAsk = null;
+		if (legacy) {
+			endGroup(v);
+			const card = askCard(v, legacy);
+			log.append(card);
+			c.legacyAsk = { id: legacy.id, card };
+		}
 	}
 	if (!data.more) showRewound(v, data);
 	showSendNow(v);
@@ -519,6 +534,7 @@ function editCard(v, e) {
 
 // an edit's change: a diff for Edit and MultiEdit, the content for Write
 function editBody(e) {
+	if (e.patch?.length) return diffView(null, e.patch, e.fileLang);
 	return e.lang === 'diff' ? diffView(e.code.split('\n').map((l) => l[0] + l.slice(2)), null, e.fileLang) : e.code ? previewBlock(e.code, e.lang) : el('div');
 }
 
@@ -526,11 +542,17 @@ function editBody(e) {
 // new file has no patch and keeps its content; a failed or refused change shows why.
 function editResult(t, e) {
 	t.card.classList.remove('running');
-	if (e.patch?.length) {
-		const d = diffView(null, e.patch, t.e?.fileLang);
+	const [first, ...more] = e.patches || [];
+	const patch = first?.hunks || e.patch;
+	if (patch?.length) {
+		const d = diffView(null, patch, first?.lang || t.e?.fileLang);
 		t.body.replaceWith(d);
 		t.body = d;
-	} else if (e.error) {
+	}
+	for (const p of more) {
+		if (p.hunks?.length) t.card.append(el('div', 'tool-head', p.path), diffView(null, p.hunks, p.lang));
+	}
+	if (e.error) {
 		t.card.classList.add('failed');
 		t.card.append(previewBlock(e.text || 'failed', '', 'err'));
 	}
@@ -1060,6 +1082,7 @@ function askCard(v, e) {
 		err.textContent = '';
 		try {
 			await api('/api/answer', { name: v.name, id: e.id, answers });
+			if (v.chat.legacyAsk?.card === card) card.answered(qs.map((_, i) => answerLabel(i)).join(', '));
 			btn.textContent = 'Sent';
 			pollChat(v, true);
 		} catch (x) {
@@ -1106,7 +1129,8 @@ function askCard(v, e) {
 			b.disabled = !qs.every((q, k) => answered(k));
 			b.onclick = () => submit(b);
 			const foot = el('div', 'ask-foot');
-			foot.append(cancelButton(), b);
+			if (!e.async) foot.append(cancelButton());
+			foot.append(b);
 			panel.append(foot);
 			return;
 		}
@@ -1152,7 +1176,7 @@ function askCard(v, e) {
 		panel.append(other);
 		refresh();
 		const foot = el('div', 'ask-foot');
-		foot.append(cancelButton());
+		if (!e.async) foot.append(cancelButton());
 		if (tabbed) {
 			const next = el('button', 'btn', 'Next');
 			next.onclick = () => show(i + 1);

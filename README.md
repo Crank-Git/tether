@@ -76,7 +76,7 @@ Binaries are on the [releases page](https://github.com/acidvegas/tether/releases
 ## Setup
 
 - **From your phone**: install [Tailscale](https://tailscale.com) on both, run `tailscale serve --bg 3000` on the computer and open the address it prints. The [phone guide](https://tether.acid.vegas/docs.html#phone) goes step by step. Anyone who can reach Tether can type into its open sessions, so set a PIN with `tether pin`, or a passkey, if others can.
-- **From a terminal**: `claude` starts inside tether if you said yes to that in `tether install`, for zsh and bash. Or use `tether run`.
+- **From a terminal**: `tether install` offers to set up `claude` and `codex` for zsh and bash. With the wrappers enabled, typing either command starts a session in Tether's tmux server. `claude --resume` and `codex resume` open the agent's resume flow.
 
 Everything else *(car mode voices, phone alerts, commands, security, [troubleshooting](https://tether.acid.vegas/docs.html#trouble))* is in the [docs](https://tether.acid.vegas/docs.html).
 
@@ -84,7 +84,7 @@ Everything else *(car mode voices, phone alerts, commands, security, [troublesho
 
 Tether lists its live Claude Code, Qwen Code and Codex tmux sessions together. Install the agent on the host, then choose it in **New session** or run `tether qwen` or `tether codex` from a project directory. Each session has a web chat and a terminal view, and you can also attach from a local terminal with `tether attach <name>`.
 
-For Codex, sign in on the host with `codex login`. Use **Recent** to resume a conversation from Tether. For other saved conversations, run `tether codex resume` in a terminal. See the [Qwen Code](https://tether.acid.vegas/docs.html#qwen) and [Codex](https://tether.acid.vegas/docs.html#codex) setup notes.
+For Codex, sign in on the host with `codex login`. Use **Recent** to resume a conversation from Tether, `codex resume` to pick one in the terminal, or `codex resume --last` to resume the latest. When the selected conversation is already open in Tether, the terminal attaches to it. Use `tether codex resume` if you skipped the shell wrapper. See the [Qwen Code](https://tether.acid.vegas/docs.html#qwen) and [Codex](https://tether.acid.vegas/docs.html#codex) setup notes.
 
 ## Keyboard shortcuts
 

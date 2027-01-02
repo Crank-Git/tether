@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -37,26 +38,31 @@ type codexWire struct {
 }
 
 type codexBridge struct {
-	mu       sync.Mutex
-	name     string
-	up       io.Writer
-	tui      *websocket.Conn
-	ctx      context.Context
-	calls    map[string]string
-	waiters  map[string]chan codexWire
-	next     uint64
-	thread   string
-	settings codexThreadSettings
-	models   []codexModel
-	resume   *Prompt
-	cwd      string
-	title    string
-	turn     string
-	busy     bool
-	err      string
-	queue    []string
-	requests []codexRequest
-	edits    map[string][]string
+	mu           sync.Mutex
+	name         string
+	up           io.Writer
+	tui          *websocket.Conn
+	ctx          context.Context
+	calls        map[string]string
+	waiters      map[string]chan codexWire
+	next         uint64
+	thread       string
+	settings     codexThreadSettings
+	models       []codexModel
+	resume       *Prompt
+	attach       func(string) bool
+	asyncAsks    map[string]ChatEvent
+	asyncReplies map[string]map[string][]string
+	cwd          string
+	title        string
+	turn         string
+	busy         bool
+	err          string
+	queue        []string
+	queueWait    chan codexWire
+	queueCount   int
+	requests     []codexRequest
+	edits        map[string][]string
 }
 
 func codexSocketDir() string { return filepath.Join(stateDir(), "codex", "panes") }
@@ -73,7 +79,19 @@ func codexPaneArgv(bin string, args ...string) ([]string, error) {
 	return append([]string{tether, "codex-pane", bin}, args...), nil
 }
 
+const codexAttachFlag = "--attach-client="
+
+func codexPaneArgs(args []string) ([]string, string) {
+	if len(args) > 0 {
+		if pid, ok := strings.CutPrefix(args[0], codexAttachFlag); ok {
+			return args[1:], pid
+		}
+	}
+	return args, ""
+}
+
 func cmdCodexPane(args []string) error {
+	args, clientPID := codexPaneArgs(args)
 	name := os.Getenv("TETHER_SESSION")
 	if len(args) == 0 || !validName(name) || !isCodex(name) {
 		return errors.New("codex-pane must run inside a Codex tmux session")
@@ -113,6 +131,25 @@ func cmdCodexPane(args []string) error {
 		app.Wait()
 	}()
 	b := &codexBridge{name: name, up: up, ctx: ctx, calls: map[string]string{}, waiters: map[string]chan codexWire{}}
+	if clientPID != "" {
+		b.attach = func(id string) bool {
+			target := liveCodexThread(id)
+			if target == "" || target == name {
+				return false
+			}
+			clients, _ := tmux("list-clients", "-t", "="+name, "-F", "#{client_pid}\t#{client_name}")
+			for _, line := range strings.Split(clients, "\n") {
+				pid, client, _ := strings.Cut(line, "\t")
+				if pid == clientPID && client != "" {
+					if _, err := tmux("switch-client", "-c", client, "-t", "="+target); err == nil {
+						stop()
+						return true
+					}
+				}
+			}
+			return false
+		}
+	}
 	b.saveState()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", b.relayTUI)
@@ -172,6 +209,12 @@ func (b *codexBridge) fromTUI(data []byte) error {
 		return err
 	}
 	key := string(m.ID)
+	if m.Method == "thread/resume" && b.thread == "" && b.attach != nil {
+		var p struct{ ThreadID string }
+		if json.Unmarshal(m.Params, &p) == nil && uuidRe.MatchString(p.ThreadID) && b.attach(p.ThreadID) {
+			return nil
+		}
+	}
 	switch m.Method {
 	case "thread/start", "thread/resume", "thread/fork":
 		b.calls[key] = m.Method
@@ -189,7 +232,11 @@ func (b *codexBridge) fromTUI(data []byte) error {
 			}
 		}
 	}
-	return b.writeWire(data)
+	if err := b.writeWire(data); err != nil {
+		return err
+	}
+	b.trackAsyncReply(m.Method, key, m.Params)
+	return nil
 }
 
 func (b *codexBridge) readApp(down io.Reader, stop func()) {
@@ -204,8 +251,23 @@ func (b *codexBridge) readApp(down io.Reader, stop func()) {
 		}
 		b.mu.Lock()
 		key := string(m.ID)
+		if m.Method == "" {
+			b.finishAsyncReplies(key, m.Error == nil)
+		}
 		if waiter := b.waiters[key]; m.Method == "" && waiter != nil {
 			delete(b.waiters, key)
+			if waiter == b.queueWait {
+				b.queueWait = nil
+				if m.Error == nil {
+					b.removeQueued(b.queueCount)
+				}
+				if m.Error != nil && b.busy && b.turn == "" {
+					b.busy = false // the queued turn failed to start
+					b.saveState()
+				} else {
+					b.sendNextQueued()
+				}
+			}
 			waiter <- m
 			b.mu.Unlock()
 			continue
@@ -245,6 +307,7 @@ func (b *codexBridge) call(method string, params any, waiter chan codexWire) err
 		delete(b.waiters, id)
 		return err
 	}
+	b.trackAsyncReply(method, id, data)
 	return nil
 }
 
@@ -257,7 +320,7 @@ func (b *codexBridge) writeMessage(m codexWire) error {
 }
 
 func (b *codexBridge) saveState() {
-	st := HookState{State: "running", SessionID: b.thread, Cwd: b.cwd, Updated: time.Now().Unix(), At: time.Now().UnixMilli(), Error: b.err}
+	st := HookState{State: "running", SessionID: b.thread, Cwd: b.cwd, Updated: time.Now().Unix(), At: time.Now().UnixMilli(), Error: b.err, CodexAsync: true}
 	if b.thread != "" {
 		st.State, st.Transcript = "idle", codexLogPath(b.thread)
 		st.CodexModel, st.CodexEffort, st.CodexMode = b.settings.Model, b.settings.Effort, b.settings.mode()

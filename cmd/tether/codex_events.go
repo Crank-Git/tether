@@ -26,20 +26,56 @@ type codexTokenUsage struct {
 }
 
 type codexItem struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Text    string `json:"text"`
-	Command string `json:"command"`
-	Output  string `json:"aggregatedOutput"`
-	Status  string `json:"status"`
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	Text      string `json:"text"`
+	Command   string `json:"command"`
+	Output    string `json:"aggregatedOutput"`
+	Status    string `json:"status"`
+	Delivery  string `json:"delivery"`
+	Questions []struct {
+		Title   string
+		Options []string
+	}
 	Content []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
-	Changes []struct {
-		Path string `json:"path"`
-		Diff string `json:"diff"`
-	} `json:"changes"`
+	Changes []codexFileChange `json:"changes"`
+}
+
+type codexFileChange struct {
+	Path string `json:"path"`
+	Diff string `json:"diff"`
+	Kind struct {
+		Type string `json:"type"`
+	} `json:"kind"`
+}
+
+func codexFileHunks(diff, kind string) []Hunk {
+	if hunks, _ := parseHunks([]byte(diff)); len(hunks) > 0 {
+		return clipPatch(hunks)
+	}
+	var h Hunk
+	var prefix string
+	switch kind {
+	case "add":
+		h.NewStart, prefix = 1, "+"
+	case "delete":
+		h.OldStart, prefix = 1, "-"
+	default:
+		return nil
+	}
+	for line := range strings.Lines(diff) {
+		h.Lines = append(h.Lines, prefix+strings.TrimSuffix(line, "\n"))
+		if len(h.Lines) >= patchLinesMax {
+			break
+		}
+	}
+	if len(h.Lines) == 0 {
+		return nil
+	}
+	return []Hunk{h}
 }
 
 // The Codex daemon can keep an idle thread for a minute after its last client exits.
@@ -93,11 +129,14 @@ func (b *codexBridge) observe(m codexWire) {
 				b.settings, b.models = v.codexThreadSettings, nil
 				b.settings.Effort = v.ReasoningEffort
 				b.busy, b.turn, b.err, b.queue, b.requests = false, "", "", nil, nil
+				b.queueWait = nil
+				b.asyncAsks, b.asyncReplies = nil, nil
 				b.edits = nil
 				os.Remove(filepath.Join(contextDir(), b.name+".json"))
 				if _, err := os.Stat(codexLogPath(b.thread)); os.IsNotExist(err) {
 					b.appendLine(map[string]any{"type": "session", "cwd": b.cwd})
 				}
+				b.restoreAsyncQuestions()
 				if b.title != "" {
 					b.appendLine(map[string]any{"type": "custom-title", "customTitle": b.title})
 				}
@@ -133,7 +172,7 @@ func (b *codexBridge) observe(m codexWire) {
 		b.busy, b.turn = false, ""
 		for _, p := range b.requests {
 			if p.ask != nil {
-				b.finishQuestion(p, "The user doesn't want to proceed")
+				b.finishQuestion(p.ask.ID, "The user doesn't want to proceed")
 			}
 		}
 		b.requests = nil
@@ -143,17 +182,7 @@ func (b *codexBridge) observe(m codexWire) {
 		if v.Turn.Status == "interrupted" {
 			b.message("user", nil, "[Request interrupted by user]")
 		}
-		if len(b.queue) > 0 {
-			text := b.queue[0]
-			b.queue = b.queue[1:]
-			b.appendLine(map[string]any{"type": "queue-operation", "operation": "popAll"})
-			for _, text := range b.queue {
-				b.appendLine(map[string]any{"type": "queue-operation", "operation": "enqueue", "content": text})
-			}
-			if err := b.startTurn(text, false, nil); err != nil {
-				b.err = err.Error()
-			}
-		}
+		b.sendNextQueued()
 		if !b.busy && !watched(b.name) && usedFromWeb(b.name) {
 			startPush(pushDone, b.name, b.name+" finished", "Codex finished its turn.", false)
 		}
@@ -176,7 +205,7 @@ func (b *codexBridge) observe(m codexWire) {
 		for i, pending := range b.requests {
 			if pending.rpcID == string(v.RequestID) {
 				if pending.ask != nil {
-					b.finishQuestion(pending, "Answered in Codex")
+					b.finishQuestion(pending.ask.ID, "Answered in Codex")
 				}
 				b.requests = append(b.requests[:i], b.requests[i+1:]...)
 				break
@@ -192,10 +221,7 @@ func (b *codexBridge) observe(m codexWire) {
 		}
 		p := codexPending(m, b.edits)
 		if p.ask != nil {
-			b.message("assistant", nil, []any{map[string]any{
-				"type": "tool_use", "id": p.ask.ID, "name": "AskUserQuestion",
-				"input": map[string]any{"questions": p.ask.Questions},
-			}})
+			b.recordQuestion(*p.ask)
 		}
 		b.requests = append(b.requests, p)
 		if !watched(b.name) && usedFromWeb(b.name) {
@@ -244,7 +270,7 @@ func (b *codexBridge) recordStarted(it codexItem) {
 			b.edits[it.ID] = append(b.edits[it.ID], change.Path)
 		}
 		change := it.Changes[0]
-		input = map[string]string{"file_path": change.Path, "diff": change.Diff}
+		input = map[string]string{"file_path": change.Path, "diff": change.Diff, "codex_kind": change.Kind.Type}
 	default:
 		return
 	}
@@ -258,7 +284,7 @@ func (b *codexBridge) recordCompleted(it codexItem) {
 	case "userMessage":
 		var parts []string
 		for _, c := range it.Content {
-			if c.Type == "text" {
+			if c.Type == "text" && len(parseCodexAsyncReplies(c.Text)) == 0 {
 				parts = append(parts, c.Text)
 			}
 		}
@@ -266,23 +292,33 @@ func (b *codexBridge) recordCompleted(it codexItem) {
 			b.message("user", it.ID, strings.Join(parts, "\n"))
 		}
 	case "agentMessage", "plan":
+		if it.Type == "agentMessage" && it.Delivery == "async" && it.ID != "" && len(it.Questions) > 0 {
+			b.recordAsyncQuestion(it)
+			return
+		}
 		if strings.TrimSpace(it.Text) != "" {
 			b.message("assistant", nil, []any{map[string]any{"type": "text", "text": it.Text}})
 		}
-	case "commandExecution", "fileChange":
-		text := it.Output
-		if it.Type == "fileChange" {
-			delete(b.edits, it.ID)
-			var diffs []string
-			for _, c := range it.Changes {
-				diffs = append(diffs, c.Path+"\n"+c.Diff)
-			}
-			text = strings.Join(diffs, "\n")
+	case "fileChange":
+		delete(b.edits, it.ID)
+		var patches []fileChange
+		for _, change := range it.Changes {
+			hunks := codexFileHunks(change.Diff, change.Kind.Type)
+			patches = append(patches, fileChange{Path: change.Path, Hunks: hunks, Lang: langForPath(change.Path)})
 		}
-		b.message("user", nil, []any{map[string]any{"type": "tool_result", "tool_use_id": it.ID, "content": clip(text, 12000), "is_error": it.Status == "failed" || it.Status == "declined"}})
+		b.message("user", nil, []any{map[string]any{"type": "tool_result", "tool_use_id": it.ID, "codex_patches": patches, "content": it.Status, "is_error": it.Status == "failed" || it.Status == "declined"}})
+	case "commandExecution":
+		b.message("user", nil, []any{map[string]any{"type": "tool_result", "tool_use_id": it.ID, "content": clip(it.Output, 12000), "is_error": it.Status == "failed" || it.Status == "declined"}})
 	}
 }
 
-func (b *codexBridge) finishQuestion(p codexRequest, text string) {
-	b.message("user", nil, []any{map[string]any{"type": "tool_result", "tool_use_id": p.ask.ID, "content": text}})
+func (b *codexBridge) recordQuestion(ask ChatEvent) {
+	b.message("assistant", nil, []any{map[string]any{
+		"type": "tool_use", "id": ask.ID, "name": "AskUserQuestion",
+		"input": map[string]any{"questions": ask.Questions, "async": ask.Async},
+	}})
+}
+
+func (b *codexBridge) finishQuestion(id, text string) {
+	b.message("user", nil, []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": text}})
 }

@@ -17,10 +17,12 @@ type codexMenuSettings struct {
 }
 
 type codexRolloutSettings struct {
-	mu     sync.Mutex
-	path   string
-	offset int64
-	menu   codexMenuSettings
+	mu       sync.Mutex
+	path     string
+	offset   int64
+	menu     codexMenuSettings
+	ask      ChatEvent
+	answered string
 }
 
 var codexRollouts sync.Map // conversation ID -> *codexRolloutSettings
@@ -28,31 +30,9 @@ var codexRollouts sync.Map // conversation ID -> *codexRolloutSettings
 // Older Codex panes cannot report their settings over Tether's bridge. Use
 // the native settings records and keep reading from the last complete line.
 func legacyCodexSettings(name, id string, change *codexAction) codexMenuSettings {
-	if !uuidRe.MatchString(id) {
-		return codexMenuSettings{}
-	}
-	entry, _ := codexRollouts.LoadOrStore(id, &codexRolloutSettings{})
-	r := entry.(*codexRolloutSettings)
+	r := codexRollout(name, id)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.path == "" {
-		env, _ := tmux("show-environment", "-t", "="+name, "CODEX_HOME")
-		home, _ := strings.CutPrefix(strings.TrimSuffix(env, "\n"), "CODEX_HOME=")
-		if !filepath.IsAbs(home) {
-			home = os.Getenv("CODEX_HOME")
-		}
-		if !filepath.IsAbs(home) {
-			user, _ := os.UserHomeDir()
-			home = filepath.Join(user, ".codex")
-		}
-		paths, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+id+".jsonl"))
-		if len(paths) != 0 {
-			r.path = paths[0]
-		}
-	}
-	if r.path != "" {
-		r.read(id)
-	}
 	if change != nil {
 		if change.Kind == "model" {
 			r.menu.id, r.menu.name, r.menu.effort = "", change.Model, strings.ToLower(change.Effort)
@@ -61,6 +41,39 @@ func legacyCodexSettings(name, id string, change *codexAction) codexMenuSettings
 		}
 	}
 	return r.menu
+}
+
+func codexRollout(name, id string) *codexRolloutSettings {
+	if !uuidRe.MatchString(id) {
+		return &codexRolloutSettings{}
+	}
+	entry, _ := codexRollouts.LoadOrStore(id, &codexRolloutSettings{})
+	r := entry.(*codexRolloutSettings)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.path == "" {
+		paths, _ := filepath.Glob(filepath.Join(codexSessionHome(name), "sessions", "*", "*", "*", "rollout-*-"+id+".jsonl"))
+		if len(paths) != 0 {
+			r.path = paths[0]
+		}
+	}
+	if r.path != "" {
+		r.read(id)
+	}
+	return r
+}
+
+func codexSessionHome(name string) string {
+	env, _ := tmux("show-environment", "-t", "="+name, "CODEX_HOME")
+	home, _ := strings.CutPrefix(strings.TrimSuffix(env, "\n"), "CODEX_HOME=")
+	if !filepath.IsAbs(home) {
+		home = os.Getenv("CODEX_HOME")
+	}
+	if !filepath.IsAbs(home) {
+		user, _ := os.UserHomeDir()
+		home = filepath.Join(user, ".codex")
+	}
+	return home
 }
 
 func (r *codexRolloutSettings) read(id string) {
@@ -72,7 +85,7 @@ func (r *codexRolloutSettings) read(id string) {
 	if info, err := f.Stat(); err != nil || info.Size() == r.offset {
 		return
 	} else if info.Size() < r.offset {
-		r.offset, r.menu = 0, codexMenuSettings{}
+		r.offset, r.menu, r.ask = 0, codexMenuSettings{}, ChatEvent{}
 	}
 	if _, err := f.Seek(r.offset, 0); err != nil {
 		return
@@ -82,6 +95,40 @@ func (r *codexRolloutSettings) read(id string) {
 			return false
 		}
 		r.offset += int64(len(line))
+		if bytes.Contains(line, []byte(`"item_completed"`)) &&
+			(bytes.Contains(line, []byte(`"async"`)) || bytes.Contains(line, []byte(codexAsyncQuestion))) {
+			var record struct {
+				Type    string
+				Payload struct {
+					Type   string
+					Thread string `json:"thread_id"`
+					Item   codexItem
+				}
+			}
+			if json.Unmarshal(line, &record) == nil && record.Type == "event_msg" &&
+				record.Payload.Type == "item_completed" && record.Payload.Thread == id {
+				item := record.Payload.Item
+				if item.Type == "AgentMessage" && item.Delivery == "async" && item.ID != "" && len(item.Questions) > 0 {
+					r.ask = codexQuestionCard(item)
+					for _, part := range item.Content {
+						if part.Type == "text" {
+							r.ask.Text += part.Text
+						}
+					}
+				}
+				if item.Type == "UserMessage" {
+					for _, part := range item.Content {
+						for _, reply := range parseCodexAsyncReplies(part.Text) {
+							key, index, ok := reply.target()
+							if ok && key == r.ask.ID && index < len(r.ask.Questions) &&
+								reply.Question == r.ask.Questions[index].Question {
+								r.answered = key
+							}
+						}
+					}
+				}
+			}
+		}
 		if !bytes.Contains(line, []byte("thread_settings_applied")) {
 			return true
 		}

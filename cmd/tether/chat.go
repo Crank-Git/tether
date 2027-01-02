@@ -37,22 +37,24 @@ const (
 
 // ChatEvent is one item of the chat view, built from a session transcript.
 type ChatEvent struct {
-	K         string     `json:"k"` // user, queued, unqueued, text, thinking, tool, result, ask, compact, summary, cache, flagged, interrupt, ended, rewind
-	ID        string     `json:"id,omitempty"`
-	Text      string     `json:"text,omitempty"`
-	Name      string     `json:"name,omitempty"`
-	Summary   string     `json:"summary,omitempty"`
-	Img       string     `json:"img,omitempty"`      // "offset:block[:part]" of an image in the transcript, for /api/image
-	Code      string     `json:"code,omitempty"`     // a tool call's input: the command for Bash, JSON otherwise
-	Lang      string     `json:"lang,omitempty"`     // highlight.js language of Code
-	File      string     `json:"file,omitempty"`     // the file a tool call reads or changes, when the file browser can open it
-	FileLang  string     `json:"fileLang,omitempty"` // an edit's file language, for the code inside its diff
-	TS        string     `json:"ts,omitempty"`
-	Error     bool       `json:"error,omitempty"`
-	MS        int64      `json:"ms,omitempty"`    // how long a thinking block took, as Claude Code recorded it
-	Patch     []Hunk     `json:"patch,omitempty"` // an Edit or Write result: the change as Claude Code recorded it
-	Questions []Question `json:"questions,omitempty"`
-	N         int64      `json:"n,omitempty"` // a cache event: the input tokens the reply sent uncached
+	K         string       `json:"k"` // user, queued, unqueued, text, thinking, tool, result, ask, compact, summary, cache, flagged, interrupt, ended, rewind
+	ID        string       `json:"id,omitempty"`
+	Text      string       `json:"text,omitempty"`
+	Name      string       `json:"name,omitempty"`
+	Summary   string       `json:"summary,omitempty"`
+	Img       string       `json:"img,omitempty"`      // "offset:block[:part]" of an image in the transcript, for /api/image
+	Code      string       `json:"code,omitempty"`     // a tool call's input: the command for Bash, JSON otherwise
+	Lang      string       `json:"lang,omitempty"`     // highlight.js language of Code
+	File      string       `json:"file,omitempty"`     // the file a tool call reads or changes, when the file browser can open it
+	FileLang  string       `json:"fileLang,omitempty"` // an edit's file language, for the code inside its diff
+	TS        string       `json:"ts,omitempty"`
+	Error     bool         `json:"error,omitempty"`
+	MS        int64        `json:"ms,omitempty"`      // how long a thinking block took, as Claude Code recorded it
+	Patch     []Hunk       `json:"patch,omitempty"`   // an Edit or Write result: the change as Claude Code recorded it
+	Patches   []fileChange `json:"patches,omitempty"` // files in a Codex edit result
+	Questions []Question   `json:"questions,omitempty"`
+	Async     bool         `json:"async,omitempty"`
+	N         int64        `json:"n,omitempty"` // a cache event: the input tokens the reply sent uncached
 }
 
 // Hunk is one part of a file change: where it starts and its lines, each prefixed ' ', '-' or '+'.
@@ -122,6 +124,7 @@ func readChatFrom(path string, offset, before, window int64) ([]ChatEvent, int64
 	}
 	first := pos
 	read := claudeLines(path)
+	codex := isCodexTranscript(path)
 	var events []ChatEvent
 	last := "" // the line the next one normally follows
 	for {
@@ -135,7 +138,7 @@ func readChatFrom(path string, offset, before, window int64) ([]ChatEvent, int64
 		if bytes.Contains(line, []byte(`"uuid":"`)) {
 			json.Unmarshal(line, &l)
 		}
-		evs := lineEvents(line, pos)
+		evs := transcriptEvents(line, pos, codex)
 		if l.Parent != last && slices.ContainsFunc(evs, func(e ChatEvent) bool { return e.K == "user" && e.ID != "" }) {
 			if id := undoneBy(f, pos, l.Parent); id != "" {
 				events = append(events, ChatEvent{K: "rewind", ID: id})
@@ -258,6 +261,10 @@ func modelName(id string) string {
 // lineEvents turns one transcript line into chat events; at is the line's byte offset, used to
 // point image events back at the line.
 func lineEvents(line []byte, at int64) []ChatEvent {
+	return transcriptEvents(line, at, false)
+}
+
+func transcriptEvents(line []byte, at int64, codex bool) []ChatEvent {
 	var l struct {
 		Type      string          `json:"type"`
 		Subtype   string          `json:"subtype"`
@@ -396,6 +403,7 @@ func lineEvents(line []byte, at int64) []ChatEvent {
 		ToolUseID string          `json:"tool_use_id"`
 		Content   json.RawMessage `json:"content"`
 		IsError   bool            `json:"is_error"`
+		Patches   []fileChange    `json:"codex_patches"`
 	}
 	if json.Unmarshal(l.Message.Content, &blocks) != nil {
 		return nil
@@ -429,13 +437,21 @@ func lineEvents(line []byte, at int64) []ChatEvent {
 		case b.Type == "tool_use" && b.Name == "AskUserQuestion":
 			var in struct {
 				Questions []Question `json:"questions"`
+				Async     bool       `json:"async"`
 			}
 			json.Unmarshal(b.Input, &in)
-			events = append(events, ChatEvent{K: "ask", ID: b.ID, Questions: in.Questions})
+			events = append(events, ChatEvent{K: "ask", ID: b.ID, Questions: in.Questions, Async: in.Async})
 		case b.Type == "tool_use":
 			events = append(events, toolEvent(b.ID, b.Name, b.Input))
 		case b.Type == "tool_result":
-			ev := ChatEvent{K: "result", ID: b.ToolUseID, Text: clip(resultText(b.Content), chatResultMax), Error: b.IsError}
+			text := resultText(b.Content)
+			ev := ChatEvent{K: "result", ID: b.ToolUseID, Text: clip(text, chatResultMax), Error: b.IsError}
+			if codex {
+				ev.Patches = b.Patches
+				if len(ev.Patches) == 0 {
+					ev.Patches = codexFilePatches(text)
+				}
+			}
 			if part := firstImagePart(b.Content); part >= 0 {
 				ev.Img = fmt.Sprintf("%d:%d:%d", at, bi, part)
 			}
@@ -476,6 +492,8 @@ func toolEvent(id, name string, input json.RawMessage) ChatEvent {
 	var in struct {
 		FilePath string `json:"file_path"`
 		Notebook string `json:"notebook_path"`
+		Diff     string `json:"diff"`
+		Kind     string `json:"codex_kind"`
 	}
 	json.Unmarshal(input, &in)
 	if path := cmp.Or(in.FilePath, in.Notebook); filepath.IsAbs(path) {
@@ -484,7 +502,41 @@ func toolEvent(id, name string, input json.RawMessage) ChatEvent {
 	if lang == "diff" { // an edit: the file's language colours the code inside the diff
 		ev.FileLang = langForPath(in.FilePath)
 	}
+	if name == "Edit" && in.Diff != "" {
+		if hunks := codexFileHunks(in.Diff, in.Kind); len(hunks) > 0 {
+			ev.Code, ev.Lang = "", ""
+			ev.Patch, ev.FileLang = hunks, langForPath(in.FilePath)
+		} else {
+			ev.Code, ev.Lang = clip(in.Diff, chatCodeMax), langForPath(in.FilePath)
+		}
+	}
 	return ev
+}
+
+// Codex's bridge records each completed file as a path followed by its unified diff.
+func codexFilePatches(text string) []fileChange {
+	path, rest, ok := strings.Cut(text, "\n")
+	if !ok || !filepath.IsAbs(path) || !strings.HasPrefix(rest, "@@ ") {
+		return nil
+	}
+	var patches []fileChange
+	var diff strings.Builder
+	add := func() {
+		if hunks := codexFileHunks(diff.String(), ""); len(hunks) > 0 {
+			patches = append(patches, fileChange{Path: path, Lang: langForPath(path), Hunks: hunks})
+		}
+	}
+	for line := range strings.Lines(rest) {
+		if next := strings.TrimSuffix(line, "\n"); filepath.IsAbs(next) {
+			add()
+			diff.Reset()
+			path = next
+		} else {
+			diff.WriteString(line)
+		}
+	}
+	add()
+	return patches
 }
 
 // toolCode is the body shown inside a tool call: the command for Bash, the file content for Write
