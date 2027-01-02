@@ -84,7 +84,7 @@ Everything else *(car mode voices, phone alerts, commands, security, [troublesho
 
 Tether lists its live Claude Code, Qwen Code and Codex tmux sessions together. Install the agent on the host, then choose it in **New session** or run `tether qwen` or `tether codex` from a project directory. Each session has a web chat and a terminal view, and you can also attach from a local terminal with `tether attach <name>`.
 
-For Codex, sign in on the host with `codex login`. Use **Recent** to resume a conversation from Tether, or choose **Codex resume picker** for Codex's own saved sessions. See the [Qwen Code](https://tether.acid.vegas/docs.html#qwen) and [Codex](https://tether.acid.vegas/docs.html#codex) setup notes.
+For Codex, sign in on the host with `codex login`. Use **Recent** to resume a conversation from Tether. For other saved conversations, run `tether codex resume` in a terminal. See the [Qwen Code](https://tether.acid.vegas/docs.html#qwen) and [Codex](https://tether.acid.vegas/docs.html#codex) setup notes.
 
 ## Keyboard shortcuts
 

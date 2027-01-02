@@ -460,17 +460,17 @@ const newAgent = $('new-agent');
 function renderAgentPicker(reset = false) {
 	const wasHidden = newAgent.parentElement.hidden;
 	const codex = pick.codex;
-	const available = { claude: pick.claude !== false, qwen: pick.qwen, codex, resume: codex && !pendingShare };
+	const available = { claude: pick.claude !== false, qwen: pick.qwen, codex };
 	for (const option of newAgent.options) option.disabled = !available[option.value];
 	newAgent.parentElement.hidden = !pick.qwen && !codex;
 	if (reset || wasHidden || newAgent.selectedOptions[0]?.disabled) {
 		const saved = localStorage.getItem('tether.agent')?.toLowerCase();
-		newAgent.value = available[saved] && saved !== 'resume' ? saved : ['claude', 'qwen', 'codex'].find((agent) => available[agent]) || 'claude';
+		newAgent.value = available[saved] ? saved : ['claude', 'qwen', 'codex'].find((agent) => available[agent]) || 'claude';
 	}
 }
 
 newAgent.onchange = () => {
-	localStorage.setItem('tether.agent', newAgent.value === 'resume' ? 'codex' : newAgent.value);
+	localStorage.setItem('tether.agent', newAgent.value);
 };
 
 async function browse(rel) {
@@ -671,8 +671,7 @@ $('new-form').onsubmit = async (e) => {
 	try {
 		const { name } = await api('/api/new', {
 			dir: pick.sel ? `${pick.root}/${pick.sel}` : pick.root,
-			agent: newAgent.value === 'resume' ? 'codex' : newAgent.value,
-			resume: newAgent.value === 'resume',
+			agent: newAgent.value,
 		});
 		startedShared(name);
 		$('new-dialog').close();
