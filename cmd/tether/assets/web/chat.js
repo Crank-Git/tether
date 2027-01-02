@@ -1052,6 +1052,27 @@ function askCard(v, e) {
 	const answered = (i) => picks[i].size > 0 || texts[i] !== '';
 	const answerLabel = (i) => [...[...picks[i]].sort((a, b) => a - b).map((n) => qs[i].options[n - 1].label), texts[i]].filter(Boolean).join(', ');
 
+	const questionBody = (q) => {
+		// Codex sends command approvals as async questions. Keep the original title for the reply.
+		if (e.async && q.options.length === 2 && q.options[0].label === 'Cancel' && q.options[1].label === 'Approve once') {
+			const approval = /^(Approve once in \/[^\r\n]*?\?) ([\s\S]+)$/.exec(q.question);
+			if (approval) {
+				const [, label, command] = approval;
+				const block = codeBlock(command, 'bash', 'ask-body');
+				const code = block.firstChild;
+				const program = /^(\s*)([\w./-]+)/.exec(command);
+				// Bash highlighting skips bare external commands such as git.
+				if (!code.firstElementChild && program) {
+					code.replaceChildren(program[1], el('span', 'hljs-title', program[2]), command.slice(program[0].length));
+				}
+				const body = document.createDocumentFragment();
+				body.append(el('div', 'ask-text', label), block);
+				return body;
+			}
+		}
+		return questionText(q.question);
+	};
+
 	const tabs = el('div', 'ask-tabs');
 	const panel = el('div', 'ask-panel');
 	const err = el('div', 'ask-err');
@@ -1122,7 +1143,7 @@ function askCard(v, e) {
 		if (active === qs.length) { // review tab
 			qs.forEach((q, k) => {
 				const row = el('div', 'ask-review');
-				row.append(questionText(q.question), el('div', answered(k) ? 'ask-pick' : 'ask-missing', answered(k) ? `→ ${answerLabel(k)}` : '→ not answered'));
+				row.append(questionBody(q), el('div', answered(k) ? 'ask-pick' : 'ask-missing', answered(k) ? `→ ${answerLabel(k)}` : '→ not answered'));
 				panel.append(row);
 			});
 			const b = el('button', 'btn', 'Submit');
@@ -1136,7 +1157,7 @@ function askCard(v, e) {
 		}
 		const q = qs[i];
 		if (q.header) panel.append(el('div', 'ask-head', q.header.toUpperCase()));
-		panel.append(questionText(q.question));
+		panel.append(questionBody(q));
 		const opts = el('div', 'ask-opts');
 		const refresh = () => opts.querySelectorAll('.ask-opt').forEach((x, k) => x.classList.toggle('on', picks[i].has(k + 1)));
 		q.options.forEach((o, j) => {
@@ -1197,7 +1218,7 @@ function askCard(v, e) {
 		tabs.remove();
 		err.remove();
 		panel.replaceChildren();
-		qs.forEach((q) => panel.append(questionText(q.question)));
+		qs.forEach((q) => panel.append(questionBody(q)));
 		panel.append(el('div', 'ask-answer', /^The user doesn't want to proceed/.test(text) ? 'Cancelled' : text));
 	};
 	show(draft.active);
